@@ -1,5 +1,6 @@
 import io
 import streamlit as st
+import streamlit.components.v1 as components
 import numpy as np
 import pandas as pd
 import yfinance as yf
@@ -115,6 +116,36 @@ st.markdown("""
         border-radius: 6px;
     }
 
+    /* Moving stock ticker */
+    .tk-wrap {
+        overflow: hidden;
+        white-space: nowrap;
+        background: #111827;
+        border: 1px solid #1E293B;
+        border-radius: 10px;
+        padding: 0.6rem 0;
+        margin-bottom: 1rem;
+    }
+    .tk-track {
+        display: inline-block;
+        animation: tkscroll 40s linear infinite;
+    }
+    .tk-wrap:hover .tk-track { animation-play-state: paused; }
+    @keyframes tkscroll {
+        from { transform: translateX(0); }
+        to { transform: translateX(-50%); }
+    }
+    .tk-item {
+        display: inline-block;
+        margin: 0 1.4rem;
+        color: #CBD5E1;
+        font-size: 0.9rem;
+    }
+    .tk-item b { color: #F8FAFC; margin-right: 0.4rem; }
+    .tk-up { color: #34D399; font-weight: 600; }
+    .tk-down { color: #F87171; font-weight: 600; }
+    .tk-flat { color: #94A3B8; }
+
     /* Radio & labels visibility */
     .stRadio label, .stCheckbox label, h1, h2, h3, p {
         color: #F8FAFC !important;
@@ -187,6 +218,8 @@ if len(combined_tickers) < 1:
 
 rf = st.sidebar.slider("Risk-Free Rate (%)", 0.0, 22.0, 11.0, 0.5) / 100.0
 max_w = st.sidebar.slider("Max Asset Weight (%)", 20, 100, 40, 5) / 100.0
+min_w = st.sidebar.slider("Min Asset Weight (%)", 0, 10, 0, 1) / 100.0
+min_neff = st.sidebar.slider("Min Diversification (effective no. of stocks)", 1.0, 6.0, 1.0, 0.5)
 n_sim = st.sidebar.select_slider("Monte Carlo Portfolios", options=[1000, 2000, 2500, 4000], value=2500)
 
 st.sidebar.divider()
@@ -351,6 +384,11 @@ def stats(w, m_vec, c_mat, r_free):
     return r, v, sr
 
 
+def neff_constraint(n_a):
+    # Diversification limit: sum(w^2) <= 1 / N_eff
+    return {'type': 'ineq', 'fun': lambda w: 1.0 / min(min_neff, n_a) - np.sum(w ** 2)}
+
+
 def solve_optimal_weights(m_vec, c_mat, r_free, cap):
     n_a = len(m_vec)
     if n_a == 1:
@@ -359,8 +397,11 @@ def solve_optimal_weights(m_vec, c_mat, r_free, cap):
 
     w_init = np.ones(n_a) / n_a
     eff_cap = max(cap, 1.0 / n_a)
-    bnds = tuple((0.0, eff_cap) for _ in range(n_a))
-    cons = ({'type': 'eq', 'fun': lambda w: np.sum(w) - 1.0},)
+    bnds = tuple((min(min_w, 1.0 / n_a), eff_cap) for _ in range(n_a))
+    cons = (
+        {'type': 'eq', 'fun': lambda w: np.sum(w) - 1.0},
+        neff_constraint(n_a),
+    )
 
     r_gmv = minimize(
         lambda w: np.sqrt(max(float(np.dot(w.T, np.dot(c_mat, w))), 1e-16)),
@@ -431,13 +472,50 @@ st.sidebar.download_button(
     width="stretch",
 )
 
+# ---------------- MOVING STOCK TICKER ----------------
+def render_ticker():
+    is_live = data_source == "Live PSX Market (Yahoo Finance)" and len(prices) >= 2
+    items = ""
+    for i, a in enumerate(assets):
+        sym = a.replace(".KA", "")
+        price_txt = f"{latest_px[i]:,.2f}"
+        if is_live:
+            ch = float(prices[a].iloc[-1] / prices[a].iloc[-2] - 1.0) * 100.0
+            cls = "tk-up" if ch >= 0 else "tk-down"
+            arrow = "▲" if ch >= 0 else "▼"
+            ch_txt = f'<span class="{cls}">{arrow} {abs(ch):.2f}%</span>'
+        else:
+            ch_txt = '<span class="tk-flat">offline</span>'
+        items += f'<span class="tk-item"><b>{sym}</b> {price_txt} {ch_txt}</span>'
+    track_html = items.replace('tk-item', 'item') * 6
+    ticker_html = f"""
+    <style>
+        body {{ margin: 0; background: transparent; font-family: "Segoe UI", Arial, sans-serif; }}
+        .wrap {{ overflow: hidden; white-space: nowrap; background: #111827;
+                 border: 1px solid #1E293B; border-radius: 10px; padding: 12px 0; }}
+        .track {{ display: inline-block; animation: slide 40s linear infinite; }}
+        .wrap:hover .track {{ animation-play-state: paused; }}
+        @keyframes slide {{ from {{ transform: translateX(0); }} to {{ transform: translateX(-50%); }} }}
+        .item {{ display: inline-block; margin: 0 24px; color: #CBD5E1; font-size: 14px; }}
+        .item b {{ color: #F8FAFC; margin-right: 6px; }}
+        .tk-up {{ color: #34D399; font-weight: 600; }}
+        .tk-down {{ color: #F87171; font-weight: 600; }}
+        .tk-flat {{ color: #94A3B8; }}
+    </style>
+    <div class="wrap"><div class="track">{track_html}</div></div>
+    """
+    components.html(ticker_html, height=56)
+
+
+render_ticker()
+
 # ---------------- HIGH-CONTRAST TOP KPI CARDS ----------------
 k1, k2, k3, k4 = st.columns(4)
 
 with k1:
     st.markdown(f"""
     <div class="kpi-card amber-top">
-        <div class="kpi-title">Custom Holdings ({n_assets})</div>
+        <div class="kpi-title">Your Own Mix ({n_assets} stocks)</div>
         <div class="kpi-value amber-val">{r_c*100:.2f}% / yr</div>
         <div class="kpi-sub">Vol: {v_c*100:.2f}% &nbsp;|&nbsp; SR: {sr_c:.2f}</div>
     </div>
@@ -446,7 +524,7 @@ with k1:
 with k2:
     st.markdown(f"""
     <div class="kpi-card cyan-top">
-        <div class="kpi-title">Min Risk (GMV)</div>
+        <div class="kpi-title">Safest Mix (Minimum Risk)</div>
         <div class="kpi-value cyan-val">{r_min*100:.2f}% / yr</div>
         <div class="kpi-sub">Vol: {v_min*100:.2f}% &nbsp;|&nbsp; SR: {sr_min:.2f}</div>
     </div>
@@ -455,7 +533,7 @@ with k2:
 with k3:
     st.markdown(f"""
     <div class="kpi-card">
-        <div class="kpi-title">Max Sharpe (Tangency)</div>
+        <div class="kpi-title">Best Return per Risk (Max Sharpe)</div>
         <div class="kpi-value">{r_sr*100:.2f}% / yr</div>
         <div class="kpi-sub">Vol: {v_sr*100:.2f}% &nbsp;|&nbsp; SR: {sr_max:.2f}</div>
     </div>
@@ -473,6 +551,11 @@ with k4:
 if n_assets == 1:
     st.info(f"Single-asset mode active for **{assets[0]}** (100% weight). Select 2 or more stocks in the sidebar to run multi-asset portfolio optimization and covariance analysis.")
 
+st.caption(
+    "In simple words: **Return** = expected yearly profit. **Risk (Volatility)** = how much the price goes up and down. "
+    "**Sharpe** = profit earned for each unit of risk (higher is better)."
+)
+
 st.markdown("")
 
 # ---------------- SUB-DASHBOARD NAVIGATION ----------------
@@ -483,7 +566,9 @@ view = st.radio(
         "2. Efficient Frontier Studio",
         "3. PSX & Covariance Matrix",
         "4. Stress-Testing Lab",
-        "5. Wealth Projection"
+        "5. Wealth Projection",
+        "6. Risk & Diversification",
+        "7. Maths Behind"
     ],
     horizontal=True
 )
@@ -539,6 +624,24 @@ if view == "1. Executive Overview":
     })
     st.dataframe(summary_tbl, width="stretch", hide_index=True)
 
+    st.subheader("Investment Plan (Max Sharpe Portfolio)")
+    px_safe = np.where(latest_px > 0, latest_px, 1.0)
+    amount_pkr = w_sr * initial_capital
+    plan_df = pd.DataFrame({
+        "Asset": assets,
+        "Weight (%)": np.round(w_sr * 100, 2),
+        "Amount (PKR)": np.round(amount_pkr, 0).astype(int),
+        "Latest Price (PKR)": np.round(latest_px, 2),
+        "Approx. Shares": np.floor(amount_pkr / px_safe).astype(int),
+    })
+    st.dataframe(plan_df, width="stretch", hide_index=True)
+    st.download_button(
+        label="Download Investment Plan (CSV)",
+        data=plan_df.to_csv(index=False).encode("utf-8"),
+        file_name="alphafrontier_investment_plan.csv",
+        mime="text/csv",
+    )
+
 elif view == "2. Efficient Frontier Studio":
     if n_assets < 2:
         st.warning("Select at least **2 stocks** in the sidebar to simulate feasible portfolios and plot the Efficient Frontier.")
@@ -557,15 +660,24 @@ elif view == "2. Efficient Frontier Studio":
             mc_v.append(vv * 100.0)
             mc_sr.append(ss)
 
-        r_lo, r_hi = min(r_min, r_sr), max(r_min, r_sr)
-        if abs(r_hi - r_lo) < 1e-6:
-            r_hi = r_lo + 0.02
-        targets = np.linspace(r_lo, r_hi, 35)
+        # Frontier runs from Minimum Risk up to the Maximum Return portfolio
+        res_top = minimize(
+            lambda w: -np.dot(w, mu),
+            np.ones(n_assets) / n_assets, method="SLSQP", bounds=bounds,
+            constraints=({'type': 'eq', 'fun': lambda w: np.sum(w) - 1.0},
+                         neff_constraint(n_assets),)
+        )
+        r_top = float(np.dot(res_top.x, mu)) if res_top.success else max(r_min, r_sr)
+        r_lo = r_min
+        r_hi = max(r_top, r_lo + 0.02)
+        targets = np.linspace(r_lo, r_lo + (r_hi - r_lo) * 0.999, 35)
+
         ef_v = []
         for tr in targets:
             cons_ef = (
                 {'type': 'eq', 'fun': lambda w: np.sum(w) - 1.0},
                 {'type': 'eq', 'fun': lambda w, t=tr: np.dot(w, mu) - t},
+                neff_constraint(n_assets),
             )
             res_ef = minimize(
                 lambda w: np.sqrt(max(float(np.dot(w.T, np.dot(cov, w))), 1e-16)),
@@ -768,3 +880,91 @@ elif view == "5. Wealth Projection":
         file_name="alphafrontier_wealth_projection.csv",
         mime="text/csv",
     )
+
+elif view == "6. Risk & Diversification":
+    st.subheader("Diversification and Realized Volatility")
+    portfolios = {"Custom": w_custom, "Min Risk": w_min, "Max Sharpe": w_sr}
+
+    rows = []
+    for pname, wv in portfolios.items():
+        r_p, v_p, s_p = stats(wv, mu, cov, rf_eff)
+        hhi = float(np.sum(wv ** 2))
+        rows.append({
+            "Portfolio": pname,
+            "Sharpe Ratio": round(s_p, 2),
+            "HHI (sum of squared weights)": round(hhi, 3),
+            "Effective no. of stocks": round(1.0 / hhi, 2),
+            "Diversification ratio": round(float(np.dot(wv, sigma)) / v_p, 2) if v_p > 1e-12 else 1.0,
+        })
+    st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+    st.caption("Effective no. of stocks = 1 / HHI. Diversification ratio = weighted average stock volatility divided by portfolio volatility; higher means more diversification benefit.")
+
+    total_var = float(w_sr @ cov @ w_sr)
+    rc = w_sr * (cov @ w_sr) / total_var
+    fig_rc = go.Figure()
+    fig_rc.add_trace(go.Bar(x=assets, y=w_sr * 100, name="Weight (%)", marker_color="#38BDF8"))
+    fig_rc.add_trace(go.Bar(x=assets, y=rc * 100, name="Share of risk (%)", marker_color="#F43F5E"))
+    fig_rc.update_layout(
+        title="Max Sharpe: Weight vs Share of Total Risk", barmode="group", height=380,
+        template="plotly_dark", paper_bgcolor=chart_bg, plot_bgcolor=chart_bg,
+        font=dict(color=chart_font), xaxis=dict(gridcolor=grid_col), yaxis=dict(gridcolor=grid_col)
+    )
+    st.plotly_chart(fig_rc, width="stretch")
+
+    st.subheader("Realized Volatility (Max Sharpe weights on past data)")
+    if data_source == "Live PSX Market (Yahoo Finance)" and len(prices) >= 2:
+        hist_ret = prices.pct_change().dropna()
+        port_daily = pd.Series(hist_ret.to_numpy() @ w_sr, index=hist_ret.index)
+        realized = float(port_daily.std() * np.sqrt(252) * 100)
+        roll_vol = port_daily.rolling(30).std() * np.sqrt(252) * 100
+        m1, m2 = st.columns(2)
+        m1.metric("Realized volatility (yearly)", f"{realized:.2f}%")
+        m2.metric("Model volatility (from covariance)", f"{v_sr * 100:.2f}%")
+        fig_rv = go.Figure(go.Scatter(x=roll_vol.index, y=roll_vol, name="30-day rolling volatility",
+                                      line=dict(color="#10B981", width=2)))
+        fig_rv.update_layout(
+            title="Rolling 30-day Realized Volatility (%)", height=380, template="plotly_dark",
+            paper_bgcolor=chart_bg, plot_bgcolor=chart_bg, font=dict(color=chart_font),
+            xaxis=dict(gridcolor=grid_col), yaxis=dict(gridcolor=grid_col)
+        )
+        st.plotly_chart(fig_rv, width="stretch")
+    else:
+        st.info("Realized volatility needs real price history. Select 'Live PSX Market (Yahoo Finance)' in the sidebar.")
+
+elif view == "7. Maths Behind":
+    st.subheader("Mathematics Used in AlphaFrontier Engine")
+
+    st.markdown("**1. Daily return and expected return**")
+    st.latex(r"r_{i,t}=\frac{P_{i,t}}{P_{i,t-1}}-1,\qquad \mu_i = 252\cdot \overline{r_i}")
+
+    st.markdown("**2. Covariance matrix (annualised)**")
+    st.latex(r"\Sigma_{ij}=252\cdot \mathrm{Cov}(r_i,r_j)")
+
+    st.markdown("**3. Portfolio return**")
+    st.latex(r"\mu_p = w^{T}\mu=\sum_i w_i\mu_i")
+
+    st.markdown("**4. Portfolio risk (a quadratic form)**")
+    st.latex(r"\sigma_p^2 = w^{T}\Sigma w=\sum_i\sum_j w_i w_j \Sigma_{ij},\qquad \sigma_p=\sqrt{w^{T}\Sigma w}")
+
+    st.markdown("**5. Sharpe ratio**")
+    st.latex(r"S=\frac{\mu_p-r_f}{\sigma_p}")
+
+    st.markdown("**6. Constrained optimisation problems solved (SLSQP)**")
+    st.latex(r"\min_w\; w^{T}\Sigma w \quad\text{(Minimum Risk)}")
+    st.latex(r"\max_w\; \frac{w^{T}\mu-r_f}{\sqrt{w^{T}\Sigma w}} \quad\text{(Maximum Sharpe)}")
+    st.latex(r"\text{subject to}\quad \sum_i w_i=1,\quad l\le w_i\le u,\quad \sum_i w_i^2\le \frac{1}{N_{\min}}")
+
+    st.markdown("**7. Diversification measures**")
+    st.latex(r"HHI=\sum_i w_i^2,\qquad N_{eff}=\frac{1}{HHI},\qquad DR=\frac{\sum_i w_i\sigma_i}{\sigma_p}")
+
+    st.markdown("**8. Efficient frontier and Capital Allocation Line**")
+    st.latex(r"\min_w\; w^{T}\Sigma w \;\; \text{s.t.}\;\; w^{T}\mu = \mu_{target}")
+    st.latex(r"E[R]=r_f+S_{max}\cdot\sigma")
+
+    st.markdown("**Live check with your current Max Sharpe portfolio**")
+    quad = float(w_sr @ cov @ w_sr)
+    st.write(f"w^T Σ w = {quad:.6f}  →  σ_p = √{quad:.6f} = {np.sqrt(quad) * 100:.2f}%")
+    st.write(f"w^T μ = {float(w_sr @ mu) * 100:.2f}%   |   Sharpe = {sr_max:.2f}")
+    st.write(f"Sum of weights = {w_sr.sum() * 100:.1f}%   |   Effective no. of stocks = {1.0 / float(np.sum(w_sr ** 2)):.2f}")
+    st.dataframe(pd.DataFrame(np.round(cov, 4), index=assets, columns=assets), width="stretch")
+    st.caption("Table above: annualised covariance matrix Σ used in the quadratic form.")
