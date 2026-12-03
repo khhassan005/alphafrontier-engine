@@ -136,18 +136,18 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-# Reference PSX universe for multi-select & offline fallback parameters
+# Reference PSX universe with sector tags for multi-select & offline fallback parameters
 PSX_UNIVERSE = {
-    "OGDC.KA": {"price": 165.0, "lb_ret": 48.0, "mu": 24.0, "sigma": 32.0},
-    "MEBL.KA": {"price": 240.0, "lb_ret": 62.0, "mu": 28.0, "sigma": 26.0},
-    "SYS.KA":  {"price": 480.0, "lb_ret": 35.0, "mu": 22.0, "sigma": 29.0},
-    "LUCK.KA": {"price": 890.0, "lb_ret": 42.0, "mu": 21.0, "sigma": 30.0},
-    "FFC.KA":  {"price": 210.0, "lb_ret": 55.0, "mu": 25.0, "sigma": 22.0},
-    "MCB.KA":  {"price": 265.0, "lb_ret": 46.0, "mu": 23.5, "sigma": 25.0},
-    "HUBC.KA": {"price": 145.0, "lb_ret": 51.0, "mu": 24.5, "sigma": 28.0},
-    "PSO.KA":  {"price": 285.0, "lb_ret": 40.0, "mu": 23.0, "sigma": 34.0},
-    "ENGRO.KA":{"price": 330.0, "lb_ret": 44.0, "mu": 22.5, "sigma": 24.0},
-    "TRG.KA":  {"price": 68.0,  "lb_ret": 25.0, "mu": 20.0, "sigma": 42.0},
+    "OGDC.KA":  {"price": 165.0, "lb_ret": 48.0, "mu": 24.0, "sigma": 32.0, "sector": "Energy"},
+    "MEBL.KA":  {"price": 240.0, "lb_ret": 62.0, "mu": 28.0, "sigma": 26.0, "sector": "Banking"},
+    "SYS.KA":   {"price": 480.0, "lb_ret": 35.0, "mu": 22.0, "sigma": 29.0, "sector": "Tech"},
+    "LUCK.KA":  {"price": 890.0, "lb_ret": 42.0, "mu": 21.0, "sigma": 30.0, "sector": "Cement"},
+    "FFC.KA":   {"price": 210.0, "lb_ret": 55.0, "mu": 25.0, "sigma": 22.0, "sector": "Fertilizer"},
+    "MCB.KA":   {"price": 265.0, "lb_ret": 46.0, "mu": 23.5, "sigma": 25.0, "sector": "Banking"},
+    "HUBC.KA":  {"price": 145.0, "lb_ret": 51.0, "mu": 24.5, "sigma": 28.0, "sector": "Energy"},
+    "PSO.KA":   {"price": 285.0, "lb_ret": 40.0, "mu": 23.0, "sigma": 34.0, "sector": "Energy"},
+    "ENGRO.KA": {"price": 330.0, "lb_ret": 44.0, "mu": 22.5, "sigma": 24.0, "sector": "Fertilizer"},
+    "TRG.KA":   {"price": 68.0,  "lb_ret": 25.0, "mu": 20.0, "sigma": 42.0, "sector": "Tech"},
 }
 
 # ---------------- SIDEBAR CONTROLS ----------------
@@ -189,6 +189,16 @@ rf = st.sidebar.slider("Risk-Free Rate (%)", 0.0, 22.0, 11.0, 0.5) / 100.0
 max_w = st.sidebar.slider("Max Asset Weight (%)", 20, 100, 40, 5) / 100.0
 min_w = st.sidebar.slider("Min Asset Weight (%)", 0, 10, 0, 1) / 100.0
 min_neff = st.sidebar.slider("Min Diversification (effective no. of stocks)", 1.0, 6.0, 1.0, 0.5)
+shrink_pct = st.sidebar.slider(
+    "Return Shrinkage toward Group Mean (%)",
+    0, 80, 35, 5,
+    help="Pulls extreme historical rally returns toward the average to prevent over-concentrating in recent winners."
+) / 100.0
+fee_drag = st.sidebar.slider(
+    "Est. Annual Fee & Tax Drag (%)",
+    0.0, 5.0, 0.0, 0.25,
+    help="Optional deduction for brokerage commissions, slippage, and CGT/dividend tax drag."
+) / 100.0
 n_sim = st.sidebar.select_slider("Monte Carlo Portfolios", options=[1000, 2000, 2500, 4000], value=2500)
 
 st.sidebar.divider()
@@ -217,14 +227,14 @@ def load_psx_history(tickers, period):
     try:
         raw = yf.download(tickers, period=period, auto_adjust=True, progress=False)
     except Exception:
-        return pd.DataFrame(), list(tickers)
+        return pd.DataFrame(), list(tickers), []
 
     if raw is None or raw.empty:
-        return pd.DataFrame(), list(tickers)
+        return pd.DataFrame(), list(tickers), []
 
     if isinstance(raw.columns, pd.MultiIndex):
         if "Close" not in raw.columns.get_level_values(0):
-            return pd.DataFrame(), list(tickers)
+            return pd.DataFrame(), list(tickers), []
         df = raw["Close"].copy()
     elif "Close" in raw.columns:
         df = raw[["Close"]].copy()
@@ -237,19 +247,30 @@ def load_psx_history(tickers, period):
 
     df = df.dropna(axis=1, how="all")
     missing = [t for t in tickers if t not in df.columns]
+    # Drop sparsely traded tickers (< 30 real observations) instead of ffill()-ing fake 0% returns
+    sparse = [c for c in df.columns if int(df[c].notna().sum()) < 30]
+    if sparse:
+        df = df.drop(columns=sparse)
     if df.empty:
-        return df, missing
+        return df, missing, sparse
 
-    df = df.ffill().dropna()
-    return df, missing
+    # Align to genuine common trading dates without forward-filling missing quotes
+    df = df.dropna(how="any")
+    return df, missing, sparse
 
 
-def build_synthetic_corr(n):
+def build_synthetic_corr(asset_list):
+    n = len(asset_list)
     if n == 1:
         return np.array([[1.0]])
-    idx_i, idx_j = np.meshgrid(np.arange(n), np.arange(n), indexing="ij")
-    dist = np.abs(idx_i - idx_j)
-    corr = np.where(idx_i == idx_j, 1.0, np.clip(0.42 - 0.05 * dist, 0.15, 0.45))
+    sectors = [PSX_UNIVERSE.get(a, {}).get("sector", "Other") for a in asset_list]
+    corr = np.full((n, n), 0.25, dtype=float)
+    for i in range(n):
+        for j in range(n):
+            if i == j:
+                corr[i, j] = 1.0
+            elif sectors[i] == sectors[j] and sectors[i] != "Other":
+                corr[i, j] = 0.55
     return corr
 
 
@@ -257,29 +278,35 @@ if data_source == "Live PSX Market (Yahoo Finance)":
     period = st.sidebar.selectbox("Lookback Period", ["1y", "3y", "5y"], index=1)
 
     with st.spinner("Fetching PSX historical prices & building covariance matrix..."):
-        prices, missing_tickers = load_psx_history(combined_tickers, period)
+        prices, missing_tickers, sparse_tickers = load_psx_history(combined_tickers, period)
 
     if missing_tickers:
         st.sidebar.warning(f"No live data found for: {', '.join(missing_tickers)}")
+    if sparse_tickers:
+        st.sidebar.warning(f"Dropped illiquid/short history (<30 days): {', '.join(sparse_tickers)}")
 
     if prices.empty or prices.shape[1] < 1:
-        st.warning("Could not fetch live PSX data right now. Switch to 'PSX Manual / Offline Backup' in the sidebar.")
+        st.warning("Could not fetch enough common trading history. Switch to 'PSX Manual / Offline Backup' in the sidebar.")
         st.stop()
 
     assets = list(prices.columns)
     latest_px = prices.iloc[-1].values.astype(float)
     lookback_ret = (prices.iloc[-1].values / prices.iloc[0].values - 1.0) * 100.0
+    st.sidebar.caption(
+        f"Live overlap: {len(prices)} common trading days "
+        f"({prices.index[0].strftime('%Y-%m-%d')} → {prices.index[-1].strftime('%Y-%m-%d')})"
+    )
 
     if len(prices) >= 2 and len(assets) >= 2:
-        daily_ret = prices.pct_change().dropna()
-        mu_base = daily_ret.mean().values * 252.0
+        daily_ret = prices.pct_change(fill_method=None).dropna()
+        mu_raw = daily_ret.mean().values * 252.0
         cov_base = daily_ret.cov().values * 252.0
     else:
         # Single-asset live series fallback
-        daily_ret = prices.pct_change().dropna()
+        daily_ret = prices.pct_change(fill_method=None).dropna()
         ann_ret = float(daily_ret[assets[0]].mean() * 252.0) if len(daily_ret) > 0 else (PSX_UNIVERSE.get(assets[0], {}).get("mu", 22.0) / 100.0)
         ann_vol = float(daily_ret[assets[0]].std() * np.sqrt(252.0)) if len(daily_ret) > 1 else (PSX_UNIVERSE.get(assets[0], {}).get("sigma", 28.0) / 100.0)
-        mu_base = np.array([ann_ret], dtype=float)
+        mu_raw = np.array([ann_ret], dtype=float)
         cov_base = np.array([[max(ann_vol, 0.05) ** 2]], dtype=float)
 else:
     st.sidebar.divider()
@@ -297,7 +324,7 @@ else:
         for a in assets
     ], dtype=float)
 
-    mu_base = np.array([
+    mu_raw = np.array([
         st.sidebar.slider(
             f"{a} Exp. Return (%)",
             -20.0,
@@ -319,13 +346,20 @@ else:
         for a in assets
     ], dtype=float) / 100.0
 
-    corr_base = build_synthetic_corr(n_m)
+    corr_base = build_synthetic_corr(assets)
     cov_base = np.outer(sig_base, sig_base) * corr_base
+
+# Bayes-Stein style return shrinkage toward equal-weighted group mean + fee/tax drag
+if len(assets) > 1 and shrink_pct > 0.0:
+    mu_base = (1.0 - shrink_pct) * mu_raw + shrink_pct * float(np.mean(mu_raw)) - fee_drag
+else:
+    mu_base = mu_raw - fee_drag
 
 
 def apply_regime(mu_arr, cov_arr, rf_val, regime_name):
     mu_adj = mu_arr.copy()
     vol_mult = 1.0
+    corr_stress = 0.0
     rf_adj = rf_val
 
     if regime_name == "Bull Rally (+20% Ret, -15% Vol)":
@@ -334,16 +368,26 @@ def apply_regime(mu_arr, cov_arr, rf_val, regime_name):
     elif regime_name == "Bear Correction (-25% Ret, +35% Vol)":
         mu_adj = mu_arr - 0.25
         vol_mult = 1.35
+        corr_stress = 0.35
     elif regime_name == "High Rate / Tight Liquidity Shock":
         mu_adj = mu_arr - 0.08
         vol_mult = 1.20
+        corr_stress = 0.20
         rf_adj = max(rf_val, 0.16)
     elif regime_name == "Custom Shock":
         mu_adj = mu_arr + custom_ret_shock
         vol_mult = custom_vol_mult
 
-    cov_adj = cov_arr * (vol_mult ** 2)
-    sig_adj = np.sqrt(np.maximum(np.diag(cov_adj), 1e-12))
+    sig_base_arr = np.sqrt(np.maximum(np.diag(cov_arr), 1e-12))
+    denom = np.outer(sig_base_arr, sig_base_arr)
+    corr_arr = np.where(denom > 1e-12, cov_arr / np.where(denom > 1e-12, denom, 1.0), 0.0)
+    np.fill_diagonal(corr_arr, 1.0)
+    if corr_stress > 0.0 and len(sig_base_arr) > 1:
+        corr_arr = (1.0 - corr_stress) * corr_arr + corr_stress * np.ones_like(corr_arr)
+        np.fill_diagonal(corr_arr, 1.0)
+
+    sig_adj = sig_base_arr * vol_mult
+    cov_adj = np.outer(sig_adj, sig_adj) * corr_arr
     return mu_adj, cov_adj, sig_adj, rf_adj
 
 
@@ -368,13 +412,13 @@ if n_assets > 1:
         st.session_state["custom_w_arr"] = w_eq
         _sync_custom_inputs(w_eq)
     if p_col2.button("Defensive", width="stretch"):
-        w_def = np.linspace(1.3, 0.7, n_assets)
-        w_def = w_def / w_def.sum()
+        inv_vol = 1.0 / np.maximum(sigma, 1e-4)
+        w_def = inv_vol / inv_vol.sum()
         st.session_state["custom_w_arr"] = w_def
         _sync_custom_inputs(w_def)
     if p_col3.button("Growth", width="stretch"):
-        w_grw = np.linspace(0.7, 1.3, n_assets)
-        w_grw = w_grw / w_grw.sum()
+        ret_tilt = np.maximum(mu - np.min(mu), 0.0) + 0.03
+        w_grw = ret_tilt / ret_tilt.sum()
         st.session_state["custom_w_arr"] = w_grw
         _sync_custom_inputs(w_grw)
 
@@ -452,7 +496,7 @@ def solve_optimal_weights(m_vec, c_mat, r_free, cap):
     n_a = len(m_vec)
     if n_a == 1:
         w_one = np.array([1.0])
-        return w_one, w_one, 0.0, 1.0, ((0.0, 1.0),), True
+        return w_one, w_one, 0.0, 1.0, ((0.0, 1.0),), True, (float(m_vec[0]) <= r_free)
 
     eff_min, eff_cap, bnds = _feasible_bounds(n_a, min_w, cap)
     cons = (
@@ -464,11 +508,22 @@ def solve_optimal_weights(m_vec, c_mat, r_free, cap):
         lambda w: np.sqrt(max(float(np.dot(w.T, np.dot(c_mat, w))), 1e-16)),
         bnds, cons, m_vec
     )
+    w_maxret, ok_maxret = _run_slsqp(
+        lambda w: -float(np.dot(w, m_vec)),
+        bnds, cons, m_vec
+    )
+    max_ret_feasible = float(np.dot(w_maxret, m_vec)) if ok_maxret else float(np.dot(w_gmv, m_vec))
+
+    # Guard against Bear-Market Sharpe Inversion: when all feasible returns <= r_free,
+    # maximizing a negative Sharpe rewards higher volatility; fall back to Minimum Risk (GMV).
+    if max_ret_feasible <= r_free + 1e-9:
+        return w_gmv, w_gmv, eff_min, eff_cap, bnds, ok_gmv, True
+
     w_msr, ok_msr = _run_slsqp(
         lambda w: -stats(w, m_vec, c_mat, r_free)[2],
         bnds, cons, m_vec
     )
-    return w_gmv, w_msr, eff_min, eff_cap, bnds, (ok_gmv and ok_msr)
+    return w_gmv, w_msr, eff_min, eff_cap, bnds, (ok_gmv and ok_msr), False
 
 
 def solve_target_return(m_vec, c_mat, target_ret, bnds):
@@ -486,18 +541,28 @@ def solve_target_return(m_vec, c_mat, target_ret, bnds):
     )
 
 
-w_min, w_sr, eff_min, eff_cap, bounds, opt_ok = solve_optimal_weights(mu, cov, rf_eff, max_w)
+def median_wealth(capital, r_ann, v_ann, t_yrs):
+    mu_log = np.log1p(max(float(r_ann), -0.95))
+    return capital * np.exp((mu_log - 0.5 * (float(v_ann) ** 2)) * t_yrs)
+
+
+w_min, w_sr, eff_min, eff_cap, bounds, opt_ok, neg_sharpe = solve_optimal_weights(mu, cov, rf_eff, max_w)
 r_c, v_c, sr_c = stats(w_custom, mu, cov, rf_eff)
 r_min, v_min, sr_min = stats(w_min, mu, cov, rf_eff)
 r_sr, v_sr, sr_max = stats(w_sr, mu, cov, rf_eff)
 
 if n_assets > 1 and (eff_cap > max_w + 1e-6 or eff_min < min_w - 1e-6):
-    st.sidebar.caption(
-        f"Note: Bounds auto-adjusted to [{eff_min*100:.1f}%, {eff_cap*100:.1f}%] "
+    st.sidebar.warning(
+        f"Constraint bounds adjusted to [{eff_min*100:.1f}%, {eff_cap*100:.1f}%] "
         f"so {n_assets} weights can sum to 100%."
     )
 if not opt_ok:
     st.warning("SLSQP solver fell back to equal weights under strict constraints; try relaxing min/max bounds or N_eff.")
+if neg_sharpe:
+    st.warning(
+        f"Negative Sharpe regime: all feasible portfolios earn <= {rf_eff*100:.1f}% (Risk-Free Rate). "
+        "Max Sharpe switched to Safest Mix (Minimum Risk) instead of seeking higher volatility."
+    )
 
 palette = ["#10B981", "#38BDF8", "#F59E0B", "#A78BFA", "#F43F5E", "#2DD4BF", "#FB923C", "#60A5FA", "#C084FC", "#4ADE80"]
 chart_bg = "#111827"
@@ -505,7 +570,7 @@ chart_font = "#F8FAFC"
 grid_col = "#1E293B"
 
 # ---------------- EXPORT REPORTS IN SIDEBAR ----------------
-proj_end_sr = initial_capital * ((1.0 + r_sr) ** horizon_yrs)
+proj_end_sr = float(median_wealth(initial_capital, r_sr, v_sr, horizon_yrs))
 
 st.sidebar.divider()
 st.sidebar.subheader("📥 Save Your Reports")
@@ -622,9 +687,9 @@ with k3:
 with k4:
     st.markdown(f"""
     <div class="kpi-card">
-        <div class="kpi-title">Expected Money After {horizon_yrs} Years (Max Sharpe)</div>
+        <div class="kpi-title">Expected Median Money After {horizon_yrs} Years</div>
         <div class="kpi-value white-val">Rs. {proj_end_sr:,.0f}</div>
-        <div class="kpi-sub">From Rs. {initial_capital:,.0f}</div>
+        <div class="kpi-sub">After volatility drag (from Rs. {initial_capital:,.0f})</div>
     </div>
     """, unsafe_allow_html=True)
 
@@ -738,10 +803,12 @@ elif view == "2. Risk vs Profit Map (Efficient Frontier)":
         r_lo = r_min
         r_hi = max(r_top, r_lo + 0.005)
 
-        ef_ctrl1, ef_ctrl2 = st.columns([1.0, 1.5])
+        ef_ctrl1, ef_ctrl2, ef_ctrl3 = st.columns([1.0, 1.0, 1.5])
         with ef_ctrl1:
             show_cal = st.checkbox("Display Capital Allocation Line (CAL)", value=True)
         with ef_ctrl2:
+            allow_leverage = st.checkbox("Allow Borrowing / Leverage on CAL", value=False)
+        with ef_ctrl3:
             lo_pct = round(r_lo * 100.0, 1)
             hi_pct = round(r_hi * 100.0, 1)
             if hi_pct > lo_pct + 0.1:
@@ -815,15 +882,24 @@ elif view == "2. Risk vs Profit Map (Efficient Frontier)":
             name="Efficient Frontier", line=dict(color="#10B981", width=3)
         ))
 
-        if show_cal and v_sr > 1e-6:
-            max_x = max(max(mc_v) if mc_v else 0.0, v_sr * 100.0, 1.0)
-            cal_x = np.array([0.0, max_x])
-            cal_y = rf_eff * 100.0 + sr_max * cal_x
+        if show_cal and v_sr > 1e-6 and not neg_sharpe and sr_max > 0:
+            cal_unlev_x = np.array([0.0, v_sr * 100.0])
+            cal_unlev_y = rf_eff * 100.0 + sr_max * cal_unlev_x
             fig_ef.add_trace(go.Scatter(
-                x=cal_x, y=cal_y, mode="lines",
-                name="Capital Allocation Line",
-                line=dict(color="#F59E0B", width=2.2, dash="dash")
+                x=cal_unlev_x, y=cal_unlev_y, mode="lines",
+                name="Capital Allocation Line (Cash + Stocks)",
+                line=dict(color="#F59E0B", width=2.4)
             ))
+            if allow_leverage:
+                max_x = max(max(mc_v) if mc_v else 0.0, v_sr * 100.0 * 1.25, 1.0)
+                if max_x > v_sr * 100.0:
+                    cal_lev_x = np.array([v_sr * 100.0, max_x])
+                    cal_lev_y = rf_eff * 100.0 + sr_max * cal_lev_x
+                    fig_ef.add_trace(go.Scatter(
+                        x=cal_lev_x, y=cal_lev_y, mode="lines",
+                        name="CAL (Leveraged / Borrowed Cash)",
+                        line=dict(color="#F59E0B", width=1.8, dash="dot")
+                    ))
 
         markers = [
             ("Custom", v_c * 100, r_c * 100, "#F59E0B", "diamond"),
@@ -916,7 +992,13 @@ elif view == "3. Stock Performance & Co-Movement (Covariance)":
             st.plotly_chart(fig_vol, width="stretch")
 
 elif view == "4. Market Crash & Boom Test (Stress Lab)":
-    st.subheader("How Your Best Mix Handles Good & Bad Markets (Stress Test)")
+    st.subheader("How Your Current Mix Handles Good & Bad Markets (1-Year Stress Test)")
+    st.caption(
+        "Tests your **current baseline weights** (fixed without hindsight re-optimization) against sudden 1-year market shocks. "
+        "Crisis scenarios also model correlation spikes toward +1 across stocks."
+    )
+    w_base_min, w_base_sr, _, _, _, _, _ = solve_optimal_weights(mu_base, cov_base, rf, max_w)
+
     scenarios_list = [
         "Baseline",
         "Bull Rally (+20% Ret, -15% Vol)",
@@ -925,18 +1007,26 @@ elif view == "4. Market Crash & Boom Test (Stress Lab)":
         "Custom Shock"
     ]
     rows = []
+    cmp_rows = []
     for sc_name in scenarios_list:
         m_s, c_s, _, rf_s = apply_regime(mu_base, cov_base, rf, sc_name)
-        _, w_m_s, _, _, _, _ = solve_optimal_weights(m_s, c_s, rf_s, max_w)
-        r_s, v_s, sr_s = stats(w_m_s, m_s, c_s, rf_s)
-        end_val_s = initial_capital * ((1.0 + r_s) ** horizon_yrs)
+        r_s, v_s, sr_s = stats(w_base_sr, m_s, c_s, rf_s)
+        val_1y_sr = initial_capital * (1.0 + r_s)
         rows.append({
             "Scenario": sc_name,
-            "Exp. Return (%)": round(r_s * 100, 2),
-            "Volatility (%)": round(v_s * 100, 2),
-            "Sharpe Ratio": round(sr_s, 2),
-            f"{horizon_yrs}Y Projected Value (PKR)": int(round(end_val_s, 0)),
+            "1Y Stressed Return (%)": round(r_s * 100, 2),
+            "Stressed Volatility (%)": round(v_s * 100, 2),
+            "Stressed Sharpe": round(sr_s, 2),
+            "1Y Stressed Value (PKR)": int(round(val_1y_sr, 0)),
         })
+        for pname, w_fixed in [("Custom", w_custom), ("Min Risk", w_base_min), ("Max Sharpe", w_base_sr)]:
+            rp_s, _, _ = stats(w_fixed, m_s, c_s, rf_s)
+            cmp_rows.append({
+                "Scenario": sc_name,
+                "Strategy": pname,
+                "1Y Stressed Return (%)": round(rp_s * 100, 2),
+            })
+
     stress_df = pd.DataFrame(rows)
     st.dataframe(stress_df, width="stretch", hide_index=True)
 
@@ -947,14 +1037,15 @@ elif view == "4. Market Crash & Boom Test (Stress Lab)":
         mime="text/csv",
     )
 
+    cmp_stress_df = pd.DataFrame(cmp_rows)
     fig_sc = px.bar(
-        stress_df, x="Scenario", y=["Exp. Return (%)", "Volatility (%)"],
+        cmp_stress_df, x="Scenario", y="1Y Stressed Return (%)", color="Strategy",
         barmode="group",
-        color_discrete_map={"Exp. Return (%)": "#10B981", "Volatility (%)": "#F59E0B"},
-        title="Expected Profit vs. Risk in Different Markets"
+        color_discrete_map={"Custom": "#F59E0B", "Min Risk": "#38BDF8", "Max Sharpe": "#10B981"},
+        title="1-Year Stressed Return Across Fixed Portfolios (%)"
     )
     fig_sc.update_layout(
-        height=380, template="plotly_dark",
+        height=390, template="plotly_dark",
         paper_bgcolor=chart_bg, plot_bgcolor=chart_bg, font=dict(color=chart_font),
         xaxis=dict(gridcolor=grid_col), yaxis=dict(gridcolor=grid_col)
     )
@@ -962,13 +1053,12 @@ elif view == "4. Market Crash & Boom Test (Stress Lab)":
 
 elif view == "5. Future Money Growth (Wealth Projection)":
     yrs = np.arange(0, horizon_yrs + 1)
-    p_custom = initial_capital * ((1.0 + r_c) ** yrs)
-    p_min = initial_capital * ((1.0 + r_min) ** yrs)
-    p_sr = initial_capital * ((1.0 + r_sr) ** yrs)
-    # Match continuous log-normal drift to discrete compounding E[S_t] = S_0 * (1 + r_sr)^t
-    mu_gbm = np.log1p(max(r_sr, -0.95))
-    p_hi = initial_capital * np.exp((mu_gbm - 0.5 * v_sr**2) * yrs + v_sr * np.sqrt(yrs))
-    p_lo = initial_capital * np.exp((mu_gbm - 0.5 * v_sr**2) * yrs - v_sr * np.sqrt(yrs))
+    p_custom = median_wealth(initial_capital, r_c, v_c, yrs)
+    p_min = median_wealth(initial_capital, r_min, v_min, yrs)
+    p_sr_med = median_wealth(initial_capital, r_sr, v_sr, yrs)
+    p_sr_mean = initial_capital * ((1.0 + r_sr) ** yrs)
+    p_hi = p_sr_med * np.exp(v_sr * np.sqrt(yrs))
+    p_lo = p_sr_med * np.exp(-v_sr * np.sqrt(yrs))
 
     fig_w = go.Figure()
     fig_w.add_trace(go.Scatter(
@@ -976,34 +1066,38 @@ elif view == "5. Future Money Growth (Wealth Projection)":
         y=np.concatenate([p_hi, p_lo[::-1]]),
         fill="toself", fillcolor="rgba(16, 185, 129, 0.14)",
         line=dict(color="rgba(255,255,255,0)"),
-        name="Max Sharpe ±1σ Band", hoverinfo="skip"
+        name="Max Sharpe ±1σ Band (centered on median)", hoverinfo="skip"
     ))
     fig_w.add_trace(go.Scatter(
-        x=yrs, y=p_sr, mode="lines+markers",
-        name=f"Max Sharpe (Rs. {p_sr[-1]:,.0f})", line=dict(color="#10B981", width=3)
+        x=yrs, y=p_sr_med, mode="lines+markers",
+        name=f"Max Sharpe Median (Rs. {p_sr_med[-1]:,.0f})", line=dict(color="#10B981", width=3)
     ))
     fig_w.add_trace(go.Scatter(
         x=yrs, y=p_min, mode="lines+markers",
-        name=f"Min Risk (Rs. {p_min[-1]:,.0f})", line=dict(color="#38BDF8", width=2.5)
+        name=f"Min Risk Median (Rs. {p_min[-1]:,.0f})", line=dict(color="#38BDF8", width=2.5)
     ))
     fig_w.add_trace(go.Scatter(
         x=yrs, y=p_custom, mode="lines+markers",
-        name=f"Custom (Rs. {p_custom[-1]:,.0f})", line=dict(color="#F59E0B", width=2.5, dash="dash")
+        name=f"Custom Median (Rs. {p_custom[-1]:,.0f})", line=dict(color="#F59E0B", width=2.5, dash="dash")
     ))
     fig_w.update_layout(
-        title=f"Expected Money Growth Over {horizon_yrs} Years (PKR)",
+        title=f"Expected Median Money Growth Over {horizon_yrs} Years (PKR)",
         xaxis_title="Years From Now", yaxis_title="Estimated Portfolio Value (PKR)",
         height=420, template="plotly_dark",
         paper_bgcolor=chart_bg, plot_bgcolor=chart_bg, font=dict(color=chart_font),
         xaxis=dict(gridcolor=grid_col), yaxis=dict(gridcolor=grid_col)
     )
     st.plotly_chart(fig_w, width="stretch")
+    st.caption(
+        "Median curves include **volatility drag** ($-\\frac{1}{2}\\sigma^2$), so the Max Sharpe line sits at the true center of its ±1σ uncertainty band."
+    )
 
     w_tbl = pd.DataFrame({
         "Year": yrs,
-        "Custom (PKR)": np.round(p_custom, 0).astype(int),
-        "Min Risk (PKR)": np.round(p_min, 0).astype(int),
-        "Max Sharpe (PKR)": np.round(p_sr, 0).astype(int),
+        "Custom Median (PKR)": np.round(p_custom, 0).astype(int),
+        "Min Risk Median (PKR)": np.round(p_min, 0).astype(int),
+        "Max Sharpe Median (PKR)": np.round(p_sr_med, 0).astype(int),
+        "Max Sharpe Mean No-Drag (PKR)": np.round(p_sr_mean, 0).astype(int),
         "Max Sharpe -1σ (PKR)": np.round(p_lo, 0).astype(int),
         "Max Sharpe +1σ (PKR)": np.round(p_hi, 0).astype(int),
     })
@@ -1106,3 +1200,10 @@ elif view == "7. How the Math Works (Formulas)":
     st.write(f"Sum of weights = {w_sr.sum() * 100:.1f}%   |   Effective no. of stocks = {1.0 / float(np.sum(w_sr ** 2)):.2f}")
     st.dataframe(pd.DataFrame(np.round(cov, 4), index=assets, columns=assets), width="stretch")
     st.caption("Table above: annualised covariance matrix Σ used in the quadratic form.")
+
+st.divider()
+st.caption(
+    "Educational & decision-support model (Mathematical Analysis for Finance). "
+    "Not licensed investment advice; real-world PSX trading involves brokerage fees, bid-ask spreads, "
+    "CGT/dividend taxes, and liquidity limits (use the Fee & Tax Drag slider in the sidebar to test net returns)."
+)
