@@ -1,4 +1,3 @@
-import io
 import streamlit as st
 import streamlit.components.v1 as components
 import numpy as np
@@ -116,36 +115,6 @@ st.markdown("""
         border-radius: 6px;
     }
 
-    /* Moving stock ticker */
-    .tk-wrap {
-        overflow: hidden;
-        white-space: nowrap;
-        background: #111827;
-        border: 1px solid #1E293B;
-        border-radius: 10px;
-        padding: 0.6rem 0;
-        margin-bottom: 1rem;
-    }
-    .tk-track {
-        display: inline-block;
-        animation: tkscroll 40s linear infinite;
-    }
-    .tk-wrap:hover .tk-track { animation-play-state: paused; }
-    @keyframes tkscroll {
-        from { transform: translateX(0); }
-        to { transform: translateX(-50%); }
-    }
-    .tk-item {
-        display: inline-block;
-        margin: 0 1.4rem;
-        color: #CBD5E1;
-        font-size: 0.9rem;
-    }
-    .tk-item b { color: #F8FAFC; margin-right: 0.4rem; }
-    .tk-up { color: #34D399; font-weight: 600; }
-    .tk-down { color: #F87171; font-weight: 600; }
-    .tk-flat { color: #94A3B8; }
-
     /* Radio & labels visibility */
     .stRadio label, .stCheckbox label, h1, h2, h3, p {
         color: #F8FAFC !important;
@@ -161,8 +130,8 @@ st.markdown("""
 st.markdown("""
 <div class="quant-header">
     <h1>ALPHAFRONTIER ENGINE</h1>
-    <p>Markowitz Mean-Variance Optimizer • SLSQP Solver • Capital Allocation Line • PSX Stress Lab</p>
-    <span class="emerald-badge">PSX QUANT TERMINAL</span>
+    <p>Simple Portfolio Planner • Risk vs Profit Optimizer (Markowitz SLSQP) • Market Stress Check</p>
+    <span class="emerald-badge">PSX PORTFOLIO PLANNER</span>
     <span class="cyan-badge">MATHEMATICAL ANALYSIS FOR FINANCE</span>
 </div>
 """, unsafe_allow_html=True)
@@ -182,7 +151,7 @@ PSX_UNIVERSE = {
 }
 
 # ---------------- SIDEBAR CONTROLS ----------------
-st.sidebar.header("Terminal Controls")
+st.sidebar.header("Portfolio Settings")
 
 data_source = st.sidebar.radio(
     "Data Source",
@@ -191,7 +160,7 @@ data_source = st.sidebar.radio(
 )
 
 st.sidebar.divider()
-st.sidebar.subheader("PSX Stock Selection")
+st.sidebar.subheader("Pick Your Stocks (PSX)")
 
 selected_psx = st.sidebar.multiselect(
     "Select PSX Stocks (1 or more)",
@@ -223,12 +192,12 @@ min_neff = st.sidebar.slider("Min Diversification (effective no. of stocks)", 1.
 n_sim = st.sidebar.select_slider("Monte Carlo Portfolios", options=[1000, 2000, 2500, 4000], value=2500)
 
 st.sidebar.divider()
-st.sidebar.subheader("Horizon & Capital")
+st.sidebar.subheader("Investment Amount & Time")
 horizon_yrs = st.sidebar.slider("Projection Horizon (Years)", 1, 15, 5, 1)
 initial_capital = st.sidebar.number_input("Initial Capital (PKR)", min_value=10000, value=100000, step=10000)
 
 st.sidebar.divider()
-st.sidebar.subheader("Stress Regime")
+st.sidebar.subheader("Market Conditions (What-If Test)")
 active_scenario = st.sidebar.selectbox(
     "Market Scenario",
     [
@@ -245,11 +214,34 @@ custom_vol_mult = st.sidebar.slider("Custom Volatility Multiplier", 0.5, 2.5, 1.
 
 @st.cache_data(ttl=900, show_spinner=False)
 def load_psx_history(tickers, period):
-    df = yf.download(tickers, period=period, auto_adjust=True, progress=False)["Close"]
+    try:
+        raw = yf.download(tickers, period=period, auto_adjust=True, progress=False)
+    except Exception:
+        return pd.DataFrame(), list(tickers)
+
+    if raw is None or raw.empty:
+        return pd.DataFrame(), list(tickers)
+
+    if isinstance(raw.columns, pd.MultiIndex):
+        if "Close" not in raw.columns.get_level_values(0):
+            return pd.DataFrame(), list(tickers)
+        df = raw["Close"].copy()
+    elif "Close" in raw.columns:
+        df = raw[["Close"]].copy()
+        df.columns = [tickers[0]]
+    else:
+        df = raw.copy()
+
     if isinstance(df, pd.Series):
         df = df.to_frame(name=tickers[0])
-    df = df.dropna(axis=1, how="all").ffill().dropna()
-    return df
+
+    df = df.dropna(axis=1, how="all")
+    missing = [t for t in tickers if t not in df.columns]
+    if df.empty:
+        return df, missing
+
+    df = df.ffill().dropna()
+    return df, missing
 
 
 def build_synthetic_corr(n):
@@ -265,7 +257,10 @@ if data_source == "Live PSX Market (Yahoo Finance)":
     period = st.sidebar.selectbox("Lookback Period", ["1y", "3y", "5y"], index=1)
 
     with st.spinner("Fetching PSX historical prices & building covariance matrix..."):
-        prices = load_psx_history(combined_tickers, period)
+        prices, missing_tickers = load_psx_history(combined_tickers, period)
+
+    if missing_tickers:
+        st.sidebar.warning(f"No live data found for: {', '.join(missing_tickers)}")
 
     if prices.empty or prices.shape[1] < 1:
         st.warning("Could not fetch live PSX data right now. Switch to 'PSX Manual / Offline Backup' in the sidebar.")
@@ -355,26 +350,59 @@ def apply_regime(mu_arr, cov_arr, rf_val, regime_name):
 mu, cov, sigma, rf_eff = apply_regime(mu_base, cov_base, rf, active_scenario)
 n_assets = len(assets)
 
+def _sync_custom_inputs(weights):
+    for idx, a in enumerate(assets):
+        st.session_state[f"cw_{a}"] = round(float(weights[idx]) * 100.0, 2)
+
+
 if "custom_w_arr" not in st.session_state or len(st.session_state["custom_w_arr"]) != n_assets:
     st.session_state["custom_w_arr"] = np.ones(n_assets) / n_assets
+    _sync_custom_inputs(st.session_state["custom_w_arr"])
 
 if n_assets > 1:
     st.sidebar.divider()
-    st.sidebar.subheader("Custom Weight Presets")
+    st.sidebar.subheader("Your Own Mix Presets")
     p_col1, p_col2, p_col3 = st.sidebar.columns(3)
     if p_col1.button("Equal", width="stretch"):
-        st.session_state["custom_w_arr"] = np.ones(n_assets) / n_assets
+        w_eq = np.ones(n_assets) / n_assets
+        st.session_state["custom_w_arr"] = w_eq
+        _sync_custom_inputs(w_eq)
     if p_col2.button("Defensive", width="stretch"):
         w_def = np.linspace(1.3, 0.7, n_assets)
-        st.session_state["custom_w_arr"] = w_def / w_def.sum()
+        w_def = w_def / w_def.sum()
+        st.session_state["custom_w_arr"] = w_def
+        _sync_custom_inputs(w_def)
     if p_col3.button("Growth", width="stretch"):
         w_grw = np.linspace(0.7, 1.3, n_assets)
-        st.session_state["custom_w_arr"] = w_grw / w_grw.sum()
+        w_grw = w_grw / w_grw.sum()
+        st.session_state["custom_w_arr"] = w_grw
+        _sync_custom_inputs(w_grw)
+
+    with st.sidebar.expander("Edit Custom Weights (%)", expanded=False):
+        raw_cw = []
+        for idx, a in enumerate(assets):
+            key = f"cw_{a}"
+            if key not in st.session_state:
+                st.session_state[key] = round(float(st.session_state["custom_w_arr"][idx]) * 100.0, 2)
+            val = st.number_input(
+                f"{a.replace('.KA', '')} (%)",
+                min_value=0.0,
+                max_value=100.0,
+                step=1.0,
+                key=key,
+            )
+            raw_cw.append(val)
+        cw_arr = np.array(raw_cw, dtype=float)
+        if cw_arr.sum() > 1e-9:
+            w_custom = cw_arr / cw_arr.sum()
+            st.session_state["custom_w_arr"] = w_custom
+        else:
+            w_custom = np.ones(n_assets) / n_assets
+            st.warning("All weights were 0%; defaulted to equal weights.")
+        st.caption("Weights automatically normalize to 100%.")
 else:
     st.session_state["custom_w_arr"] = np.array([1.0])
-
-w_custom = np.array(st.session_state["custom_w_arr"], dtype=float)
-w_custom = w_custom / w_custom.sum()
+    w_custom = np.array([1.0])
 
 
 def stats(w, m_vec, c_mat, r_free):
@@ -389,38 +417,87 @@ def neff_constraint(n_a):
     return {'type': 'ineq', 'fun': lambda w: 1.0 / min(min_neff, n_a) - np.sum(w ** 2)}
 
 
+def _feasible_bounds(n_a, lo_w, hi_w):
+    eff_min = min(lo_w, 1.0 / n_a)
+    eff_cap = max(hi_w, 1.0 / n_a)
+    bnds = tuple((eff_min, eff_cap) for _ in range(n_a))
+    return eff_min, eff_cap, bnds
+
+
+def _run_slsqp(obj_fn, bnds, cons, m_vec):
+    n_a = len(m_vec)
+    w_eq = np.ones(n_a) / n_a
+    # Try equal-weight start and rank-tilted feasible starts so SLSQP avoids local stalls
+    order = np.argsort(m_vec)
+    tilt_hi = np.linspace(0.7, 1.3, n_a)[np.argsort(order)]
+    tilt_hi = np.clip(tilt_hi / tilt_hi.sum(), bnds[0][0], bnds[0][1])
+    tilt_hi = tilt_hi / tilt_hi.sum()
+
+    best_res = None
+    for x0 in (w_eq, tilt_hi):
+        res = minimize(
+            obj_fn, x0, method="SLSQP", bounds=bnds, constraints=cons,
+            options={"maxiter": 500, "ftol": 1e-9}
+        )
+        if res.success and (best_res is None or res.fun < best_res.fun):
+            best_res = res
+
+    if best_res is not None:
+        w_opt = np.clip(best_res.x, bnds[0][0], bnds[0][1])
+        return w_opt / w_opt.sum(), True
+    return w_eq, False
+
+
 def solve_optimal_weights(m_vec, c_mat, r_free, cap):
     n_a = len(m_vec)
     if n_a == 1:
         w_one = np.array([1.0])
-        return w_one, w_one, 1.0, ((0.0, 1.0),)
+        return w_one, w_one, 0.0, 1.0, ((0.0, 1.0),), True
 
-    w_init = np.ones(n_a) / n_a
-    eff_cap = max(cap, 1.0 / n_a)
-    bnds = tuple((min(min_w, 1.0 / n_a), eff_cap) for _ in range(n_a))
+    eff_min, eff_cap, bnds = _feasible_bounds(n_a, min_w, cap)
     cons = (
         {'type': 'eq', 'fun': lambda w: np.sum(w) - 1.0},
         neff_constraint(n_a),
     )
 
-    r_gmv = minimize(
+    w_gmv, ok_gmv = _run_slsqp(
         lambda w: np.sqrt(max(float(np.dot(w.T, np.dot(c_mat, w))), 1e-16)),
-        w_init, method="SLSQP", bounds=bnds, constraints=cons
+        bnds, cons, m_vec
     )
-    w_gmv = r_gmv.x / np.sum(r_gmv.x) if r_gmv.success else w_init
-
-    r_msr = minimize(
+    w_msr, ok_msr = _run_slsqp(
         lambda w: -stats(w, m_vec, c_mat, r_free)[2],
-        w_init, method="SLSQP", bounds=bnds, constraints=cons
+        bnds, cons, m_vec
     )
-    w_msr = r_msr.x / np.sum(r_msr.x) if r_msr.success else w_init
-    return w_gmv, w_msr, eff_cap, bnds
+    return w_gmv, w_msr, eff_min, eff_cap, bnds, (ok_gmv and ok_msr)
 
 
-w_min, w_sr, eff_cap, bounds = solve_optimal_weights(mu, cov, rf_eff, max_w)
+def solve_target_return(m_vec, c_mat, target_ret, bnds):
+    n_a = len(m_vec)
+    if n_a == 1:
+        return np.array([1.0]), True
+    cons = (
+        {'type': 'eq', 'fun': lambda w: np.sum(w) - 1.0},
+        {'type': 'ineq', 'fun': lambda w, t=target_ret: np.dot(w, m_vec) - t},
+        neff_constraint(n_a),
+    )
+    return _run_slsqp(
+        lambda w: np.sqrt(max(float(np.dot(w.T, np.dot(c_mat, w))), 1e-16)),
+        bnds, cons, m_vec
+    )
+
+
+w_min, w_sr, eff_min, eff_cap, bounds, opt_ok = solve_optimal_weights(mu, cov, rf_eff, max_w)
 r_c, v_c, sr_c = stats(w_custom, mu, cov, rf_eff)
 r_min, v_min, sr_min = stats(w_min, mu, cov, rf_eff)
 r_sr, v_sr, sr_max = stats(w_sr, mu, cov, rf_eff)
+
+if n_assets > 1 and (eff_cap > max_w + 1e-6 or eff_min < min_w - 1e-6):
+    st.sidebar.caption(
+        f"Note: Bounds auto-adjusted to [{eff_min*100:.1f}%, {eff_cap*100:.1f}%] "
+        f"so {n_assets} weights can sum to 100%."
+    )
+if not opt_ok:
+    st.warning("SLSQP solver fell back to equal weights under strict constraints; try relaxing min/max bounds or N_eff.")
 
 palette = ["#10B981", "#38BDF8", "#F59E0B", "#A78BFA", "#F43F5E", "#2DD4BF", "#FB923C", "#60A5FA", "#C084FC", "#4ADE80"]
 chart_bg = "#111827"
@@ -431,7 +508,7 @@ grid_col = "#1E293B"
 proj_end_sr = initial_capital * ((1.0 + r_sr) ** horizon_yrs)
 
 st.sidebar.divider()
-st.sidebar.subheader("📥 Download Reports")
+st.sidebar.subheader("📥 Save Your Reports")
 
 weights_report_df = pd.DataFrame({
     "Asset": assets,
@@ -487,7 +564,10 @@ def render_ticker():
         else:
             ch_txt = '<span class="tk-flat">offline</span>'
         items += f'<span class="tk-item"><b>{sym}</b> {price_txt} {ch_txt}</span>'
-    track_html = items.replace('tk-item', 'item') * 6
+    reps = max(6, 16 // max(len(assets), 1))
+    if reps % 2 != 0:
+        reps += 1
+    track_html = items.replace('tk-item', 'item') * reps
     ticker_html = f"""
     <style>
         body {{ margin: 0; background: transparent; font-family: "Segoe UI", Arial, sans-serif; }}
@@ -542,7 +622,7 @@ with k3:
 with k4:
     st.markdown(f"""
     <div class="kpi-card">
-        <div class="kpi-title">{horizon_yrs}Y Tangency Value</div>
+        <div class="kpi-title">Expected Money After {horizon_yrs} Years (Max Sharpe)</div>
         <div class="kpi-value white-val">Rs. {proj_end_sr:,.0f}</div>
         <div class="kpi-sub">From Rs. {initial_capital:,.0f}</div>
     </div>
@@ -560,21 +640,21 @@ st.markdown("")
 
 # ---------------- SUB-DASHBOARD NAVIGATION ----------------
 view = st.radio(
-    "Terminal Module",
+    "Choose a View",
     [
-        "1. Executive Overview",
-        "2. Efficient Frontier Studio",
-        "3. PSX & Covariance Matrix",
-        "4. Stress-Testing Lab",
-        "5. Wealth Projection",
-        "6. Risk & Diversification",
-        "7. Maths Behind"
+        "1. Summary & Money Split (Overview)",
+        "2. Risk vs Profit Map (Efficient Frontier)",
+        "3. Stock Performance & Co-Movement (Covariance)",
+        "4. Market Crash & Boom Test (Stress Lab)",
+        "5. Future Money Growth (Wealth Projection)",
+        "6. Safety & Spread Check (Diversification)",
+        "7. How the Math Works (Formulas)"
     ],
     horizontal=True
 )
 
-if view == "1. Executive Overview":
-    st.markdown('<div class="sub-caption">Comparative view of Custom, Minimum Variance (GMV), and Max Sharpe allocations under active constraints.</div>', unsafe_allow_html=True)
+if view == "1. Summary & Money Split (Overview)":
+    st.markdown('<div class="sub-caption">Easy comparison of Your Own Mix, Safest Mix (Min Risk), and Best Profit-per-Risk (Max Sharpe) under your rules.</div>', unsafe_allow_html=True)
 
     c_left, c_right = st.columns([1.3, 1.0])
 
@@ -590,7 +670,7 @@ if view == "1. Executive Overview":
             comp_melt, x="Asset", y="Weight (%)", color="Strategy",
             barmode="group",
             color_discrete_map={"Custom": "#F59E0B", "Min Risk": "#38BDF8", "Max Sharpe": "#10B981"},
-            title="Portfolio Weight Comparison (%)"
+            title="How Much Money Goes in Each Stock (%)"
         )
         fig_bar.update_layout(
             height=390, template="plotly_dark",
@@ -604,7 +684,7 @@ if view == "1. Executive Overview":
         fig_donut = px.pie(
             names=assets, values=np.round(w_sr * 100, 2), hole=0.48,
             color_discrete_sequence=palette,
-            title="Max Sharpe Optimal Allocation (%)"
+            title="Best Recommended Split — Max Sharpe (%)"
         )
         fig_donut.update_traces(textposition="inside", textinfo="percent+label")
         fig_donut.update_layout(
@@ -613,7 +693,7 @@ if view == "1. Executive Overview":
         )
         st.plotly_chart(fig_donut, width="stretch")
 
-    st.subheader("Portfolio Summary & Mathematical Constraints")
+    st.subheader("Quick Comparison & Investment Rules")
     summary_tbl = pd.DataFrame({
         "Portfolio": ["Custom Holdings", "Minimum Risk (GMV)", "Max Sharpe (Tangency)"],
         "Exp. Return (%)": [round(r_c * 100, 2), round(r_min * 100, 2), round(r_sr * 100, 2)],
@@ -624,7 +704,7 @@ if view == "1. Executive Overview":
     })
     st.dataframe(summary_tbl, width="stretch", hide_index=True)
 
-    st.subheader("Investment Plan (Max Sharpe Portfolio)")
+    st.subheader("Step-by-Step Buying Plan (Best Risk-Reward Mix)")
     px_safe = np.where(latest_px > 0, latest_px, 1.0)
     amount_pkr = w_sr * initial_capital
     plan_df = pd.DataFrame({
@@ -642,36 +722,72 @@ if view == "1. Executive Overview":
         mime="text/csv",
     )
 
-elif view == "2. Efficient Frontier Studio":
+elif view == "2. Risk vs Profit Map (Efficient Frontier)":
     if n_assets < 2:
         st.warning("Select at least **2 stocks** in the sidebar to simulate feasible portfolios and plot the Efficient Frontier.")
     else:
-        show_cal = st.checkbox("Display Capital Allocation Line (CAL)", value=True)
-
-        rng = np.random.default_rng(42)
-        mc_r, mc_v, mc_sr = [], [], []
-        for _ in range(n_sim):
-            w_rand = rng.random(n_assets)
-            for _ in range(6):
-                w_rand = np.minimum(w_rand, eff_cap)
-                w_rand = w_rand / w_rand.sum()
-            rr, vv, ss = stats(w_rand, mu, cov, rf_eff)
-            mc_r.append(rr * 100.0)
-            mc_v.append(vv * 100.0)
-            mc_sr.append(ss)
-
         # Frontier runs from Minimum Risk up to the Maximum Return portfolio
         res_top = minimize(
             lambda w: -np.dot(w, mu),
             np.ones(n_assets) / n_assets, method="SLSQP", bounds=bounds,
             constraints=({'type': 'eq', 'fun': lambda w: np.sum(w) - 1.0},
-                         neff_constraint(n_assets),)
+                         neff_constraint(n_assets),),
+            options={"maxiter": 500, "ftol": 1e-9}
         )
         r_top = float(np.dot(res_top.x, mu)) if res_top.success else max(r_min, r_sr)
         r_lo = r_min
-        r_hi = max(r_top, r_lo + 0.02)
-        targets = np.linspace(r_lo, r_lo + (r_hi - r_lo) * 0.999, 35)
+        r_hi = max(r_top, r_lo + 0.005)
 
+        ef_ctrl1, ef_ctrl2 = st.columns([1.0, 1.5])
+        with ef_ctrl1:
+            show_cal = st.checkbox("Display Capital Allocation Line (CAL)", value=True)
+        with ef_ctrl2:
+            lo_pct = round(r_lo * 100.0, 1)
+            hi_pct = round(r_hi * 100.0, 1)
+            if hi_pct > lo_pct + 0.1:
+                def_tgt = float(np.clip(round(r_sr * 100.0, 1), lo_pct, hi_pct))
+                target_ret_pct = st.slider(
+                    "Target Expected Return (%)",
+                    min_value=lo_pct, max_value=hi_pct, value=def_tgt, step=0.1,
+                    help="Finds the lowest-risk feasible portfolio achieving at least this target return."
+                )
+            else:
+                target_ret_pct = lo_pct
+                st.caption(f"Target return fixed near {lo_pct:.1f}% under current constraints.")
+
+        w_tgt, tgt_ok = solve_target_return(mu, cov, target_ret_pct / 100.0, bounds)
+        r_t, v_t, sr_t = stats(w_tgt, mu, cov, rf_eff)
+
+        rng = np.random.default_rng(42)
+        neff_req = min(min_neff, float(n_assets))
+        # Use higher Dirichlet concentration when min_neff is strict so feasible samples are found quickly
+        alpha = 1.0 if neff_req <= 1.5 else max(1.5, neff_req * 1.4)
+        mc_r, mc_v, mc_sr = [], [], []
+        max_attempts = n_sim * 25
+        attempts = 0
+        while len(mc_r) < n_sim and attempts < max_attempts:
+            batch = min(1500, max_attempts - attempts)
+            attempts += batch
+            cand = rng.dirichlet(np.full(n_assets, alpha), size=batch)
+            for _ in range(12):
+                cand = np.clip(cand, eff_min, eff_cap)
+                cand = cand / cand.sum(axis=1, keepdims=True)
+            in_bounds = np.all((cand >= eff_min - 1e-6) & (cand <= eff_cap + 1e-6), axis=1)
+            neff_vals = 1.0 / np.sum(cand ** 2, axis=1)
+            valid = cand[in_bounds & (neff_vals >= neff_req - 1e-5)]
+            for w_rand in valid[: n_sim - len(mc_r)]:
+                rr, vv, ss = stats(w_rand, mu, cov, rf_eff)
+                mc_r.append(rr * 100.0)
+                mc_v.append(vv * 100.0)
+                mc_sr.append(ss)
+
+        if len(mc_r) < n_sim:
+            st.caption(
+                f"Showing {len(mc_r):,} feasible Monte Carlo portfolios satisfying "
+                f"weights in [{eff_min*100:.1f}%, {eff_cap*100:.1f}%] and N_eff >= {neff_req:.1f}."
+            )
+
+        targets = np.linspace(r_lo, r_lo + (r_hi - r_lo) * 0.999, 35)
         ef_v = []
         for tr in targets:
             cons_ef = (
@@ -681,24 +797,26 @@ elif view == "2. Efficient Frontier Studio":
             )
             res_ef = minimize(
                 lambda w: np.sqrt(max(float(np.dot(w.T, np.dot(cov, w))), 1e-16)),
-                np.ones(n_assets) / n_assets, method="SLSQP", bounds=bounds, constraints=cons_ef
+                np.ones(n_assets) / n_assets, method="SLSQP", bounds=bounds, constraints=cons_ef,
+                options={"maxiter": 500, "ftol": 1e-9}
             )
             ef_v.append(res_ef.fun * 100.0 if res_ef.success else np.nan)
 
         fig_ef = go.Figure()
-        fig_ef.add_trace(go.Scatter(
-            x=mc_v, y=mc_r, mode="markers",
-            name=f"Monte Carlo ({n_sim:,})",
-            marker=dict(size=6, color=mc_sr, colorscale="Viridis", colorbar=dict(title="Sharpe"), opacity=0.6),
-            hovertemplate="Risk: %{x:.2f}%<br>Return: %{y:.2f}%<br>Sharpe: %{marker.color:.2f}<extra></extra>"
-        ))
+        if mc_r:
+            fig_ef.add_trace(go.Scatter(
+                x=mc_v, y=mc_r, mode="markers",
+                name=f"Feasible Monte Carlo ({len(mc_r):,})",
+                marker=dict(size=6, color=mc_sr, colorscale="Viridis", colorbar=dict(title="Sharpe"), opacity=0.6),
+                hovertemplate="Risk: %{x:.2f}%<br>Return: %{y:.2f}%<br>Sharpe: %{marker.color:.2f}<extra></extra>"
+            ))
         fig_ef.add_trace(go.Scatter(
             x=ef_v, y=targets * 100.0, mode="lines",
             name="Efficient Frontier", line=dict(color="#10B981", width=3)
         ))
 
         if show_cal and v_sr > 1e-6:
-            max_x = max(max(mc_v), v_sr * 100.0, 1.0)
+            max_x = max(max(mc_v) if mc_v else 0.0, v_sr * 100.0, 1.0)
             cal_x = np.array([0.0, max_x])
             cal_y = rf_eff * 100.0 + sr_max * cal_x
             fig_ef.add_trace(go.Scatter(
@@ -711,6 +829,7 @@ elif view == "2. Efficient Frontier Studio":
             ("Custom", v_c * 100, r_c * 100, "#F59E0B", "diamond"),
             ("Min Risk (GMV)", v_min * 100, r_min * 100, "#38BDF8", "circle"),
             ("Max Sharpe", v_sr * 100, r_sr * 100, "#10B981", "star"),
+            ("Target Return", v_t * 100, r_t * 100, "#A78BFA", "triangle-up"),
         ]
         for lbl, xv, yv, col, sym in markers:
             fig_ef.add_trace(go.Scatter(
@@ -720,9 +839,9 @@ elif view == "2. Efficient Frontier Studio":
             ))
 
         fig_ef.update_layout(
-            title="Efficient Frontier & Feasible Portfolio Set",
-            xaxis_title="Annualized Volatility (%)",
-            yaxis_title="Annualized Expected Return (%)",
+            title="Risk vs Profit Map (Efficient Frontier & Feasible Portfolios)",
+            xaxis_title="Yearly Price Swings / Risk (%)",
+            yaxis_title="Expected Yearly Profit (%)",
             height=470, template="plotly_dark",
             paper_bgcolor=chart_bg, plot_bgcolor=chart_bg,
             font=dict(color=chart_font),
@@ -730,8 +849,22 @@ elif view == "2. Efficient Frontier Studio":
         )
         st.plotly_chart(fig_ef, width="stretch")
 
-elif view == "3. PSX & Covariance Matrix":
-    st.subheader("Asset Statistics & Correlation Structure")
+        st.subheader(f"Custom Profit Goal Plan (Target ≥ {target_ret_pct:.1f}% / yr)")
+        if not tgt_ok:
+            st.warning("Target return could not be strictly satisfied under current constraints; showing closest fallback.")
+        t1, t2, t3 = st.columns(3)
+        t1.metric("Achieved Return", f"{r_t*100:.2f}%")
+        t2.metric("Minimum Volatility", f"{v_t*100:.2f}%")
+        t3.metric("Sharpe Ratio", f"{sr_t:.2f}")
+        tgt_df = pd.DataFrame({
+            "Asset": assets,
+            "Target Portfolio Weight (%)": np.round(w_tgt * 100, 2),
+            "Allocated Amount (PKR)": np.round(w_tgt * initial_capital, 0).astype(int),
+        })
+        st.dataframe(tgt_df, width="stretch", hide_index=True)
+
+elif view == "3. Stock Performance & Co-Movement (Covariance)":
+    st.subheader("Individual Stock Health & Price Co-Movement")
     asset_tbl = pd.DataFrame({
         "Asset": assets,
         "Latest Price (PKR)": np.round(latest_px, 2),
@@ -749,7 +882,7 @@ elif view == "3. PSX & Covariance Matrix":
         fig_hm = px.imshow(
             np.round(corr_mat, 2), x=assets, y=assets, text_auto=True,
             color_continuous_scale="RdBu_r", zmin=-1, zmax=1,
-            title="Correlation Matrix"
+            title="Do These Stocks Move Together? (Correlation)"
         )
         fig_hm.update_layout(height=380, template="plotly_dark", paper_bgcolor=chart_bg, font=dict(color=chart_font))
         st.plotly_chart(fig_hm, width="stretch")
@@ -760,7 +893,7 @@ elif view == "3. PSX & Covariance Matrix":
             fig_pr = px.line(
                 norm_prices,
                 color_discrete_sequence=palette,
-                title="Normalized Historical Price Index (Base = 100)"
+                title="Stock Growth Comparison Over Time (Start = 100)"
             )
             fig_pr.update_layout(
                 height=380, yaxis_title="Index (Base = 100)", template="plotly_dark",
@@ -772,7 +905,7 @@ elif view == "3. PSX & Covariance Matrix":
             fig_vol = px.bar(
                 x=assets, y=np.round(sigma * 100, 2),
                 color_discrete_sequence=["#10B981"],
-                title="Annualized Volatility by Asset (%)",
+                title="How Bumpy Each Stock Is — Yearly Risk (%)",
                 labels={"x": "Asset", "y": "Volatility (%)"}
             )
             fig_vol.update_layout(
@@ -782,8 +915,8 @@ elif view == "3. PSX & Covariance Matrix":
             )
             st.plotly_chart(fig_vol, width="stretch")
 
-elif view == "4. Stress-Testing Lab":
-    st.subheader("Scenario Stress Comparison (Max Sharpe Strategy)")
+elif view == "4. Market Crash & Boom Test (Stress Lab)":
+    st.subheader("How Your Best Mix Handles Good & Bad Markets (Stress Test)")
     scenarios_list = [
         "Baseline",
         "Bull Rally (+20% Ret, -15% Vol)",
@@ -794,7 +927,7 @@ elif view == "4. Stress-Testing Lab":
     rows = []
     for sc_name in scenarios_list:
         m_s, c_s, _, rf_s = apply_regime(mu_base, cov_base, rf, sc_name)
-        _, w_m_s, _, _ = solve_optimal_weights(m_s, c_s, rf_s, max_w)
+        _, w_m_s, _, _, _, _ = solve_optimal_weights(m_s, c_s, rf_s, max_w)
         r_s, v_s, sr_s = stats(w_m_s, m_s, c_s, rf_s)
         end_val_s = initial_capital * ((1.0 + r_s) ** horizon_yrs)
         rows.append({
@@ -818,7 +951,7 @@ elif view == "4. Stress-Testing Lab":
         stress_df, x="Scenario", y=["Exp. Return (%)", "Volatility (%)"],
         barmode="group",
         color_discrete_map={"Exp. Return (%)": "#10B981", "Volatility (%)": "#F59E0B"},
-        title="Expected Return vs. Volatility Across Scenarios"
+        title="Expected Profit vs. Risk in Different Markets"
     )
     fig_sc.update_layout(
         height=380, template="plotly_dark",
@@ -827,13 +960,15 @@ elif view == "4. Stress-Testing Lab":
     )
     st.plotly_chart(fig_sc, width="stretch")
 
-elif view == "5. Wealth Projection":
+elif view == "5. Future Money Growth (Wealth Projection)":
     yrs = np.arange(0, horizon_yrs + 1)
     p_custom = initial_capital * ((1.0 + r_c) ** yrs)
     p_min = initial_capital * ((1.0 + r_min) ** yrs)
     p_sr = initial_capital * ((1.0 + r_sr) ** yrs)
-    p_hi = initial_capital * np.exp((r_sr - 0.5 * v_sr**2) * yrs + v_sr * np.sqrt(yrs))
-    p_lo = initial_capital * np.exp((r_sr - 0.5 * v_sr**2) * yrs - v_sr * np.sqrt(yrs))
+    # Match continuous log-normal drift to discrete compounding E[S_t] = S_0 * (1 + r_sr)^t
+    mu_gbm = np.log1p(max(r_sr, -0.95))
+    p_hi = initial_capital * np.exp((mu_gbm - 0.5 * v_sr**2) * yrs + v_sr * np.sqrt(yrs))
+    p_lo = initial_capital * np.exp((mu_gbm - 0.5 * v_sr**2) * yrs - v_sr * np.sqrt(yrs))
 
     fig_w = go.Figure()
     fig_w.add_trace(go.Scatter(
@@ -856,8 +991,8 @@ elif view == "5. Wealth Projection":
         name=f"Custom (Rs. {p_custom[-1]:,.0f})", line=dict(color="#F59E0B", width=2.5, dash="dash")
     ))
     fig_w.update_layout(
-        title=f"{horizon_yrs}-Year Wealth Projection (PKR)",
-        xaxis_title="Years Ahead", yaxis_title="Portfolio Value (PKR)",
+        title=f"Expected Money Growth Over {horizon_yrs} Years (PKR)",
+        xaxis_title="Years From Now", yaxis_title="Estimated Portfolio Value (PKR)",
         height=420, template="plotly_dark",
         paper_bgcolor=chart_bg, plot_bgcolor=chart_bg, font=dict(color=chart_font),
         xaxis=dict(gridcolor=grid_col), yaxis=dict(gridcolor=grid_col)
@@ -881,8 +1016,8 @@ elif view == "5. Wealth Projection":
         mime="text/csv",
     )
 
-elif view == "6. Risk & Diversification":
-    st.subheader("Diversification and Realized Volatility")
+elif view == "6. Safety & Spread Check (Diversification)":
+    st.subheader("How Well Spread Out & Steady Your Portfolio Is (Diversification)")
     portfolios = {"Custom": w_custom, "Min Risk": w_min, "Max Sharpe": w_sr}
 
     rows = []
@@ -900,19 +1035,19 @@ elif view == "6. Risk & Diversification":
     st.caption("Effective no. of stocks = 1 / HHI. Diversification ratio = weighted average stock volatility divided by portfolio volatility; higher means more diversification benefit.")
 
     total_var = float(w_sr @ cov @ w_sr)
-    rc = w_sr * (cov @ w_sr) / total_var
+    rc = (w_sr * (cov @ w_sr) / total_var) if total_var > 1e-12 else np.zeros_like(w_sr)
     fig_rc = go.Figure()
     fig_rc.add_trace(go.Bar(x=assets, y=w_sr * 100, name="Weight (%)", marker_color="#38BDF8"))
     fig_rc.add_trace(go.Bar(x=assets, y=rc * 100, name="Share of risk (%)", marker_color="#F43F5E"))
     fig_rc.update_layout(
-        title="Max Sharpe: Weight vs Share of Total Risk", barmode="group", height=380,
+        title="Money Put In vs Risk Added by Each Stock (Max Sharpe)", barmode="group", height=380,
         template="plotly_dark", paper_bgcolor=chart_bg, plot_bgcolor=chart_bg,
         font=dict(color=chart_font), xaxis=dict(gridcolor=grid_col), yaxis=dict(gridcolor=grid_col)
     )
     st.plotly_chart(fig_rc, width="stretch")
 
-    st.subheader("Realized Volatility (Max Sharpe weights on past data)")
-    if data_source == "Live PSX Market (Yahoo Finance)" and len(prices) >= 2:
+    st.subheader("Actual Past Price Swings vs Model Estimate (Realized Volatility)")
+    if data_source == "Live PSX Market (Yahoo Finance)" and len(prices) >= 3:
         hist_ret = prices.pct_change().dropna()
         port_daily = pd.Series(hist_ret.to_numpy() @ w_sr, index=hist_ret.index)
         realized = float(port_daily.std() * np.sqrt(252) * 100)
@@ -920,44 +1055,47 @@ elif view == "6. Risk & Diversification":
         m1, m2 = st.columns(2)
         m1.metric("Realized volatility (yearly)", f"{realized:.2f}%")
         m2.metric("Model volatility (from covariance)", f"{v_sr * 100:.2f}%")
-        fig_rv = go.Figure(go.Scatter(x=roll_vol.index, y=roll_vol, name="30-day rolling volatility",
-                                      line=dict(color="#10B981", width=2)))
-        fig_rv.update_layout(
-            title="Rolling 30-day Realized Volatility (%)", height=380, template="plotly_dark",
-            paper_bgcolor=chart_bg, plot_bgcolor=chart_bg, font=dict(color=chart_font),
-            xaxis=dict(gridcolor=grid_col), yaxis=dict(gridcolor=grid_col)
-        )
-        st.plotly_chart(fig_rv, width="stretch")
+        if roll_vol.notna().any():
+            fig_rv = go.Figure(go.Scatter(x=roll_vol.index, y=roll_vol, name="30-day rolling volatility",
+                                          line=dict(color="#10B981", width=2)))
+            fig_rv.update_layout(
+                title="How Bumpy Prices Actually Were — 30-Day Rolling Risk (%)", height=380, template="plotly_dark",
+                paper_bgcolor=chart_bg, plot_bgcolor=chart_bg, font=dict(color=chart_font),
+                xaxis=dict(gridcolor=grid_col), yaxis=dict(gridcolor=grid_col)
+            )
+            st.plotly_chart(fig_rv, width="stretch")
+        else:
+            st.info("Need at least 31 trading days to plot the 30-day rolling volatility chart.")
     else:
         st.info("Realized volatility needs real price history. Select 'Live PSX Market (Yahoo Finance)' in the sidebar.")
 
-elif view == "7. Maths Behind":
-    st.subheader("Mathematics Used in AlphaFrontier Engine")
+elif view == "7. How the Math Works (Formulas)":
+    st.subheader("How the Math Works Behind the Scenes")
 
-    st.markdown("**1. Daily return and expected return**")
+    st.markdown("**1. Daily price change & average yearly profit (Expected Return)**")
     st.latex(r"r_{i,t}=\frac{P_{i,t}}{P_{i,t-1}}-1,\qquad \mu_i = 252\cdot \overline{r_i}")
 
-    st.markdown("**2. Covariance matrix (annualised)**")
+    st.markdown("**2. How stocks move together (Annualised Covariance Matrix)**")
     st.latex(r"\Sigma_{ij}=252\cdot \mathrm{Cov}(r_i,r_j)")
 
-    st.markdown("**3. Portfolio return**")
+    st.markdown("**3. Overall portfolio profit (Portfolio Return)**")
     st.latex(r"\mu_p = w^{T}\mu=\sum_i w_i\mu_i")
 
-    st.markdown("**4. Portfolio risk (a quadratic form)**")
+    st.markdown("**4. Overall portfolio risk (Quadratic Form)**")
     st.latex(r"\sigma_p^2 = w^{T}\Sigma w=\sum_i\sum_j w_i w_j \Sigma_{ij},\qquad \sigma_p=\sqrt{w^{T}\Sigma w}")
 
-    st.markdown("**5. Sharpe ratio**")
+    st.markdown("**5. Profit earned per unit of risk (Sharpe Ratio)**")
     st.latex(r"S=\frac{\mu_p-r_f}{\sigma_p}")
 
-    st.markdown("**6. Constrained optimisation problems solved (SLSQP)**")
+    st.markdown("**6. Finding the best mix under your rules (Constrained Optimisation — SLSQP)**")
     st.latex(r"\min_w\; w^{T}\Sigma w \quad\text{(Minimum Risk)}")
     st.latex(r"\max_w\; \frac{w^{T}\mu-r_f}{\sqrt{w^{T}\Sigma w}} \quad\text{(Maximum Sharpe)}")
     st.latex(r"\text{subject to}\quad \sum_i w_i=1,\quad l\le w_i\le u,\quad \sum_i w_i^2\le \frac{1}{N_{\min}}")
 
-    st.markdown("**7. Diversification measures**")
+    st.markdown("**7. How well spread out your money is (Diversification Measures)**")
     st.latex(r"HHI=\sum_i w_i^2,\qquad N_{eff}=\frac{1}{HHI},\qquad DR=\frac{\sum_i w_i\sigma_i}{\sigma_p}")
 
-    st.markdown("**8. Efficient frontier and Capital Allocation Line**")
+    st.markdown("**8. Best risk-vs-profit curve & cash mix line (Efficient Frontier & CAL)**")
     st.latex(r"\min_w\; w^{T}\Sigma w \;\; \text{s.t.}\;\; w^{T}\mu = \mu_{target}")
     st.latex(r"E[R]=r_f+S_{max}\cdot\sigma")
 
