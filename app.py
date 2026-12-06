@@ -8,7 +8,7 @@ import plotly.graph_objects as go
 import plotly.express as px
 
 st.set_page_config(
-    page_title="AlphaFrontier Engine | Dark Quant Terminal",
+    page_title="Manzil | Har Rupay Ka Rasta, Aap Ki Manzil Tak",
     page_icon="💹",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -129,7 +129,8 @@ st.markdown("""
 
 st.markdown("""
 <div class="quant-header">
-    <h1>ALPHAFRONTIER ENGINE</h1>
+    <h1>MANZIL <span style="font-size:0.95rem; font-weight:500; color:#94A3B8;">powered by AlphaFrontier Engine</span></h1>
+    <p style="color:#34D399 !important; font-weight:600; margin-bottom:0.1rem;">Har rupay ka rasta, aap ki manzil tak</p>
     <p>Simple Portfolio Planner • Risk vs Profit Optimizer (Markowitz SLSQP) • Market Stress Check • Goal Planner & Monthly Plan</p>
     <span class="emerald-badge">PSX PORTFOLIO PLANNER</span>
     <span class="cyan-badge">MATHEMATICAL ANALYSIS FOR FINANCE</span>
@@ -747,13 +748,13 @@ weights_report_df = pd.DataFrame({
 st.sidebar.download_button(
     label="Portfolio Weights (CSV)",
     data=weights_report_df.to_csv(index=False).encode("utf-8"),
-    file_name="alphafrontier_portfolio_weights.csv",
+    file_name="manzil_portfolio_weights.csv",
     mime="text/csv",
     width="stretch",
 )
 
 brief_lines = [
-    "ALPHAFRONTIER ENGINE — EXECUTIVE QUANT SUMMARY",
+    "MANZIL (powered by AlphaFrontier Engine) — EXECUTIVE QUANT SUMMARY",
     f"Selected Assets ({n_assets}): {', '.join(assets)}",
     f"Scenario: {active_scenario}",
     f"Risk-Free Rate: {rf_eff*100:.2f}% | Max Asset Cap: {eff_cap*100:.0f}%",
@@ -768,7 +769,7 @@ brief_lines = [
 st.sidebar.download_button(
     label="Executive Brief (TXT)",
     data="\n".join(brief_lines).encode("utf-8"),
-    file_name="alphafrontier_executive_brief.txt",
+    file_name="manzil_executive_brief.txt",
     mime="text/plain",
     width="stretch",
 )
@@ -788,16 +789,22 @@ def render_ticker():
         else:
             ch_txt = '<span class="tk-flat">offline</span>'
         items += f'<span class="tk-item"><b>{sym}</b> {price_txt} {ch_txt}</span>'
-    reps = max(6, 16 // max(len(assets), 1))
+    # Same reading speed whatever the number of stocks: each stock gets a fixed number of seconds
+    # on screen. The track is the list repeated (an even number of times, enough to fill a wide
+    # screen) and slides by half its length, so the loop is seamless.
+    n_items = max(len(assets), 1)
+    reps = max(2, -(-16 // n_items))
     if reps % 2 != 0:
         reps += 1
+    secs_per_item = 3.5
+    loop_secs = secs_per_item * n_items * (reps // 2)
     track_html = items.replace('tk-item', 'item') * reps
     ticker_html = f"""
     <style>
         body {{ margin: 0; background: transparent; font-family: "Segoe UI", Arial, sans-serif; }}
         .wrap {{ overflow: hidden; white-space: nowrap; background: #111827;
                  border: 1px solid #1E293B; border-radius: 10px; padding: 12px 0; }}
-        .track {{ display: inline-block; animation: slide 40s linear infinite; }}
+        .track {{ display: inline-block; animation: slide {loop_secs:.0f}s linear infinite; }}
         .wrap:hover .track {{ animation-play-state: paused; }}
         @keyframes slide {{ from {{ transform: translateX(0); }} to {{ transform: translateX(-50%); }} }}
         .item {{ display: inline-block; margin: 0 24px; color: #CBD5E1; font-size: 14px; }}
@@ -943,7 +950,7 @@ if view == "1. Summary & Money Split (Overview)":
     st.download_button(
         label="Download Investment Plan (CSV)",
         data=plan_df.to_csv(index=False).encode("utf-8"),
-        file_name="alphafrontier_investment_plan.csv",
+        file_name="manzil_investment_plan.csv",
         mime="text/csv",
     )
 
@@ -1197,7 +1204,7 @@ elif view == "4. Market Crash & Boom Test (Stress Lab)":
     st.download_button(
         label="Download Stress-Test Report (CSV)",
         data=stress_df.to_csv(index=False).encode("utf-8"),
-        file_name="alphafrontier_stress_test.csv",
+        file_name="manzil_stress_test.csv",
         mime="text/csv",
     )
 
@@ -1270,7 +1277,7 @@ elif view == "5. Future Money Growth (Wealth Projection)":
     st.download_button(
         label="Download Wealth Projection (CSV)",
         data=w_tbl.to_csv(index=False).encode("utf-8"),
-        file_name="alphafrontier_wealth_projection.csv",
+        file_name="manzil_wealth_projection.csv",
         mime="text/csv",
     )
 
@@ -1458,7 +1465,7 @@ elif view == "8. Goal Planner & Monthly Plan (New)":
     st.download_button(
         label="Download This Month's Buy List (CSV)",
         data=buy_df.to_csv(index=False).encode("utf-8"),
-        file_name="alphafrontier_monthly_buy_list.csv",
+        file_name="manzil_monthly_buy_list.csv",
         mime="text/csv",
     )
 
