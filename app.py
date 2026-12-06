@@ -130,25 +130,49 @@ st.markdown("""
 st.markdown("""
 <div class="quant-header">
     <h1>ALPHAFRONTIER ENGINE</h1>
-    <p>Simple Portfolio Planner • Risk vs Profit Optimizer (Markowitz SLSQP) • Market Stress Check</p>
+    <p>Simple Portfolio Planner • Risk vs Profit Optimizer (Markowitz SLSQP) • Market Stress Check • Goal Planner & Monthly Plan</p>
     <span class="emerald-badge">PSX PORTFOLIO PLANNER</span>
     <span class="cyan-badge">MATHEMATICAL ANALYSIS FOR FINANCE</span>
 </div>
 """, unsafe_allow_html=True)
 
-# Reference PSX universe with sector tags for multi-select & offline fallback parameters
+# Reference PSX universe (KSE-100 names checked on Yahoo Finance, Dec 2026) with sector tags.
+# price / lb_ret / mu / sigma are only used in Offline mode when no saved data snapshot exists.
 PSX_UNIVERSE = {
-    "OGDC.KA":  {"price": 165.0, "lb_ret": 48.0, "mu": 24.0, "sigma": 32.0, "sector": "Energy"},
-    "MEBL.KA":  {"price": 240.0, "lb_ret": 62.0, "mu": 28.0, "sigma": 26.0, "sector": "Banking"},
-    "SYS.KA":   {"price": 480.0, "lb_ret": 35.0, "mu": 22.0, "sigma": 29.0, "sector": "Tech"},
-    "LUCK.KA":  {"price": 890.0, "lb_ret": 42.0, "mu": 21.0, "sigma": 30.0, "sector": "Cement"},
-    "FFC.KA":   {"price": 210.0, "lb_ret": 55.0, "mu": 25.0, "sigma": 22.0, "sector": "Fertilizer"},
-    "MCB.KA":   {"price": 265.0, "lb_ret": 46.0, "mu": 23.5, "sigma": 25.0, "sector": "Banking"},
-    "HUBC.KA":  {"price": 145.0, "lb_ret": 51.0, "mu": 24.5, "sigma": 28.0, "sector": "Energy"},
-    "PSO.KA":   {"price": 285.0, "lb_ret": 40.0, "mu": 23.0, "sigma": 34.0, "sector": "Energy"},
-    "ENGRO.KA": {"price": 330.0, "lb_ret": 44.0, "mu": 22.5, "sigma": 24.0, "sector": "Fertilizer"},
-    "TRG.KA":   {"price": 68.0,  "lb_ret": 25.0, "mu": 20.0, "sigma": 42.0, "sector": "Tech"},
+    # Commercial banks
+    "MEBL.KA":  {"price": 545.0, "lb_ret": 363.0, "mu": 28.0, "sigma": 31.0, "sector": "Banking"},
+    "MCB.KA":   {"price": 395.0, "lb_ret": 239.0, "mu": 24.0, "sigma": 28.0, "sector": "Banking"},
+    "HBL.KA":   {"price": 296.0, "lb_ret": 248.0, "mu": 25.0, "sigma": 35.0, "sector": "Banking"},
+    "UBL.KA":   {"price": 343.0, "lb_ret": 380.0, "mu": 27.0, "sigma": 35.0, "sector": "Banking"},
+    "NBP.KA":   {"price": 173.0, "lb_ret": 596.0, "mu": 30.0, "sigma": 45.0, "sector": "Banking"},
+    "BAHL.KA":  {"price": 164.0, "sector": "Banking"},
+    # Oil & gas exploration
+    "OGDC.KA":  {"price": 307.0, "lb_ret": 221.0, "mu": 24.0, "sigma": 36.0, "sector": "Oil & Gas Exploration"},
+    "MARI.KA":  {"price": 719.0, "lb_ret": 312.0, "mu": 26.0, "sigma": 38.0, "sector": "Oil & Gas Exploration"},
+    "PPL.KA":   {"price": 219.0, "lb_ret": 156.0, "mu": 23.0, "sigma": 39.0, "sector": "Oil & Gas Exploration"},
+    "POL.KA":   {"price": 669.0, "lb_ret": 124.0, "mu": 21.0, "sigma": 30.0, "sector": "Oil & Gas Exploration"},
+    # Oil marketing, refining, power
+    "PSO.KA":   {"price": 353.0, "lb_ret": 112.0, "mu": 21.0, "sigma": 38.0, "sector": "Oil Marketing"},
+    "APL.KA":   {"sector": "Oil Marketing"},
+    "ATRL.KA":  {"sector": "Refinery"},
+    "HUBC.KA":  {"sector": "Power"},
+    # Fertilizer
+    "FFC.KA":   {"price": 579.0, "lb_ret": 612.0, "mu": 30.0, "sigma": 31.0, "sector": "Fertilizer"},
+    "EFERT.KA": {"price": 221.0, "sector": "Fertilizer"},
+    # Cement
+    "LUCK.KA":  {"price": 418.0, "lb_ret": 158.0, "mu": 22.0, "sigma": 35.0, "sector": "Cement"},
+    "DGKC.KA":  {"price": 197.0, "sector": "Cement"},
+    "FCCL.KA":  {"price": 58.0,  "sector": "Cement"},
+    "MLCF.KA":  {"price": 101.0, "lb_ret": 141.0, "mu": 22.0, "sigma": 43.0, "sector": "Cement"},
+    # Technology and textile
+    "SYS.KA":   {"price": 117.0, "lb_ret": 32.0,  "mu": 18.0, "sigma": 35.0, "sector": "Technology"},
+    "TRG.KA":   {"price": 55.0,  "lb_ret": -36.0, "mu": 12.0, "sigma": 50.0, "sector": "Technology"},
+    "NML.KA":   {"price": 129.0, "lb_ret": 68.0,  "mu": 18.0, "sigma": 41.0, "sector": "Textile"},
 }
+
+# Last real prices are saved here whenever live data loads, so Offline mode uses real history
+from pathlib import Path
+SNAPSHOT_FILE = Path(__file__).resolve().parent / "psx_snapshot.csv"
 
 # ---------------- SIDEBAR CONTROLS ----------------
 st.sidebar.header("Portfolio Settings")
@@ -156,8 +180,10 @@ st.sidebar.header("Portfolio Settings")
 data_source = st.sidebar.radio(
     "Data Source",
     ["Live PSX Market (Yahoo Finance)", "PSX Manual / Offline Backup"],
-    help="Select 1, 2, or more PSX stocks below. Use .KA suffix for extra custom tickers."
+    help="Live = daily closing prices from Yahoo Finance. Offline = the last real prices saved "
+         "from a live run (psx_snapshot.csv); if none are saved, manual estimates are used."
 )
+is_live = data_source.startswith("Live")
 
 st.sidebar.divider()
 st.sidebar.subheader("Pick Your Stocks (PSX)")
@@ -165,8 +191,9 @@ st.sidebar.subheader("Pick Your Stocks (PSX)")
 selected_psx = st.sidebar.multiselect(
     "Select PSX Stocks (1 or more)",
     options=list(PSX_UNIVERSE.keys()),
-    default=["OGDC.KA", "MEBL.KA", "SYS.KA", "LUCK.KA", "FFC.KA"],
-    help="Pick 1 stock for single-asset analysis, or 2+ stocks for portfolio optimization & covariance."
+    default=["OGDC.KA", "MEBL.KA", "HBL.KA", "MARI.KA", "FFC.KA", "EFERT.KA", "LUCK.KA", "SYS.KA"],
+    help="Pick 1 stock for single-asset analysis, or 2+ stocks for portfolio optimization & covariance. "
+         "23 KSE-100 companies across 9 sectors; 15 to 25 stocks is a good maximum."
 )
 
 extra_raw = st.sidebar.text_input(
@@ -290,7 +317,50 @@ def build_synthetic_corr(asset_list):
     return corr
 
 
-if data_source == "Live PSX Market (Yahoo Finance)":
+def save_snapshot(price_df):
+    """Merge the latest real prices into psx_snapshot.csv (best effort; never stops the app)."""
+    try:
+        snap = price_df.copy()
+        if SNAPSHOT_FILE.exists():
+            old = pd.read_csv(SNAPSHOT_FILE, index_col=0, parse_dates=True)
+            keep_old = [c for c in old.columns if c not in snap.columns]
+            snap = snap.join(old[keep_old], how="outer") if keep_old else snap
+        snap.sort_index().to_csv(SNAPSHOT_FILE)
+    except Exception:
+        pass
+
+
+def load_snapshot():
+    try:
+        if SNAPSHOT_FILE.exists():
+            return pd.read_csv(SNAPSHOT_FILE, index_col=0, parse_dates=True)
+    except Exception:
+        pass
+    return pd.DataFrame()
+
+
+def stats_from_prices(price_df):
+    """Expected returns and covariance from real daily closing prices."""
+    names = list(price_df.columns)
+    last_px = price_df.iloc[-1].values.astype(float)
+    lb_ret = (price_df.iloc[-1].values / price_df.iloc[0].values - 1.0) * 100.0
+    d_ret = price_df.pct_change(fill_method=None).dropna()
+    if len(names) >= 2 and len(d_ret) >= 2:
+        m_raw = d_ret.mean().values * 252.0
+        c_base = d_ret.cov().values * 252.0
+    else:
+        a0 = names[0]
+        ann_ret = float(d_ret[a0].mean() * 252.0) if len(d_ret) > 0 else 0.22
+        ann_vol = float(d_ret[a0].std() * np.sqrt(252.0)) if len(d_ret) > 1 else 0.28
+        m_raw = np.array([ann_ret], dtype=float)
+        c_base = np.array([[max(ann_vol, 0.05) ** 2]], dtype=float)
+    return names, last_px, lb_ret, m_raw, c_base
+
+
+prices = pd.DataFrame()
+has_history = False
+
+if is_live:
     period = st.sidebar.selectbox("Lookback Period", ["1y", "3y", "5y"], index=1)
 
     with st.spinner("Fetching PSX historical prices & building covariance matrix..."):
@@ -305,65 +375,75 @@ if data_source == "Live PSX Market (Yahoo Finance)":
         st.warning("Could not fetch enough common trading history. Switch to 'PSX Manual / Offline Backup' in the sidebar.")
         st.stop()
 
-    assets = list(prices.columns)
-    latest_px = prices.iloc[-1].values.astype(float)
-    lookback_ret = (prices.iloc[-1].values / prices.iloc[0].values - 1.0) * 100.0
+    save_snapshot(prices)
+    has_history = len(prices) >= 2
+    assets, latest_px, lookback_ret, mu_raw, cov_base = stats_from_prices(prices)
     st.sidebar.caption(
         f"Live overlap: {len(prices)} common trading days "
         f"({prices.index[0].strftime('%Y-%m-%d')} → {prices.index[-1].strftime('%Y-%m-%d')})"
     )
-
-    if len(prices) >= 2 and len(assets) >= 2:
-        daily_ret = prices.pct_change(fill_method=None).dropna()
-        mu_raw = daily_ret.mean().values * 252.0
-        cov_base = daily_ret.cov().values * 252.0
-    else:
-        # Single-asset live series fallback
-        daily_ret = prices.pct_change(fill_method=None).dropna()
-        ann_ret = float(daily_ret[assets[0]].mean() * 252.0) if len(daily_ret) > 0 else (PSX_UNIVERSE.get(assets[0], {}).get("mu", 22.0) / 100.0)
-        ann_vol = float(daily_ret[assets[0]].std() * np.sqrt(252.0)) if len(daily_ret) > 1 else (PSX_UNIVERSE.get(assets[0], {}).get("sigma", 28.0) / 100.0)
-        mu_raw = np.array([ann_ret], dtype=float)
-        cov_base = np.array([[max(ann_vol, 0.05) ** 2]], dtype=float)
 else:
-    st.sidebar.divider()
-    st.sidebar.subheader("Manual PSX Inputs")
-    assets = combined_tickers
-    n_m = len(assets)
+    snap_all = load_snapshot()
+    snap_cols = [t for t in combined_tickers if t in snap_all.columns]
+    snap_px = snap_all[snap_cols].dropna(how="any") if snap_cols else pd.DataFrame()
 
-    latest_px = np.array([
-        PSX_UNIVERSE.get(a, {"price": 200.0 + i * 35.0})["price"]
-        for i, a in enumerate(assets)
-    ], dtype=float)
-
-    lookback_ret = np.array([
-        PSX_UNIVERSE.get(a, {"lb_ret": 40.0})["lb_ret"]
-        for a in assets
-    ], dtype=float)
-
-    mu_raw = np.array([
-        st.sidebar.slider(
-            f"{a} Exp. Return (%)",
-            -20.0,
-            50.0,
-            float(PSX_UNIVERSE.get(a, {"mu": 23.0})["mu"]),
-            0.5
+    if not snap_px.empty and len(snap_px) >= 30:
+        prices = snap_px
+        has_history = True
+        not_saved = [t for t in combined_tickers if t not in snap_cols]
+        if not_saved:
+            st.sidebar.warning(
+                f"Not in the saved offline data: {', '.join(not_saved)}. "
+                "Run once in Live mode with these stocks selected to save them."
+            )
+        assets, latest_px, lookback_ret, mu_raw, cov_base = stats_from_prices(prices)
+        st.sidebar.success(
+            f"Offline mode: using real saved prices, {len(prices)} trading days "
+            f"({prices.index[0].strftime('%Y-%m-%d')} → {prices.index[-1].strftime('%Y-%m-%d')})"
         )
-        for a in assets
-    ], dtype=float) / 100.0
-
-    sig_base = np.array([
-        st.sidebar.slider(
-            f"{a} Volatility (%)",
-            5.0,
-            65.0,
-            float(PSX_UNIVERSE.get(a, {"sigma": 28.0})["sigma"]),
-            0.5
+    else:
+        st.sidebar.divider()
+        st.sidebar.subheader("Manual PSX Inputs")
+        st.sidebar.caption(
+            "No saved real data yet, so these are rough manual estimates. "
+            "Run the app once in Live mode to save real prices for offline use."
         )
-        for a in assets
-    ], dtype=float) / 100.0
+        assets = combined_tickers
 
-    corr_base = build_synthetic_corr(assets)
-    cov_base = np.outer(sig_base, sig_base) * corr_base
+        latest_px = np.array([
+            float(PSX_UNIVERSE.get(a, {}).get("price", 200.0 + i * 35.0))
+            for i, a in enumerate(assets)
+        ], dtype=float)
+
+        lookback_ret = np.array([
+            float(PSX_UNIVERSE.get(a, {}).get("lb_ret", 40.0))
+            for a in assets
+        ], dtype=float)
+
+        mu_raw = np.array([
+            st.sidebar.slider(
+                f"{a} Exp. Return (%)",
+                -20.0,
+                50.0,
+                float(PSX_UNIVERSE.get(a, {}).get("mu", 23.0)),
+                0.5
+            )
+            for a in assets
+        ], dtype=float) / 100.0
+
+        sig_base = np.array([
+            st.sidebar.slider(
+                f"{a} Volatility (%)",
+                5.0,
+                65.0,
+                float(PSX_UNIVERSE.get(a, {}).get("sigma", 30.0)),
+                0.5
+            )
+            for a in assets
+        ], dtype=float) / 100.0
+
+        corr_base = build_synthetic_corr(assets)
+        cov_base = np.outer(sig_base, sig_base) * corr_base
 
 # Bayes-Stein style return shrinkage toward equal-weighted group mean + fee/tax drag
 if len(assets) > 1 and shrink_pct > 0.0:
@@ -562,6 +642,69 @@ def median_wealth(capital, r_ann, v_ann, t_yrs):
     return capital * np.exp((mu_log - 0.5 * (float(v_ann) ** 2)) * t_yrs)
 
 
+# ---------------- GOAL PLANNER HELPERS ----------------
+def monthly_buy_plan(target_w, prices_arr, held_shares, budget, fee_rate):
+    """Split this month's money across stocks in WHOLE shares.
+    New money goes to the stocks furthest below their target weight first,
+    so the portfolio moves toward the optimal mix without selling anything."""
+    target_w = np.asarray(target_w, dtype=float)
+    prices_arr = np.maximum(np.asarray(prices_arr, dtype=float), 1e-6)
+    held_val = np.asarray(held_shares, dtype=float) * prices_arr
+    total_after = float(held_val.sum()) + float(budget)
+    gap = np.maximum(target_w * total_after - held_val, 0.0)
+    if gap.sum() <= 1e-9:
+        gap = target_w.copy()
+    alloc = float(budget) * gap / gap.sum()
+    unit_cost = prices_arr * (1.0 + fee_rate)
+    shares = np.floor(alloc / unit_cost).astype(int)
+    cash = float(budget) - float(np.sum(shares * unit_cost))
+    # Spend leftover cash one share at a time on the most under-weight affordable stock
+    for _ in range(5000):
+        affordable = unit_cost <= cash + 1e-9
+        if not affordable.any():
+            break
+        short = target_w * total_after - (held_val + shares * prices_arr)
+        k = int(np.argmax(np.where(affordable, short, -np.inf)))
+        shares[k] += 1
+        cash -= float(unit_cost[k])
+    return shares, max(cash, 0.0)
+
+
+def goal_paths(start_val, monthly, r_ann, v_ann, months, n_paths=2000, seed=7):
+    """Monte Carlo wealth paths: money is added at the start of each month,
+    then grows by a random lognormal monthly return (same drift as median_wealth)."""
+    mu_log = np.log1p(max(float(r_ann), -0.95))
+    m_drift = (mu_log - 0.5 * float(v_ann) ** 2) / 12.0
+    m_vol = float(v_ann) / np.sqrt(12.0)
+    rng = np.random.default_rng(seed)
+    shocks = rng.normal(m_drift, m_vol, size=(n_paths, months))
+    vals = np.empty((n_paths, months + 1))
+    vals[:, 0] = start_val
+    for t in range(months):
+        vals[:, t + 1] = (vals[:, t] + monthly) * np.exp(shocks[:, t])
+    return vals
+
+
+def fixed_rate_path(start_val, monthly, rate_ann, months):
+    """Same deposits at a fixed yearly rate (bank, National Savings, gold, cash)."""
+    g = (1.0 + float(rate_ann)) ** (1.0 / 12.0)
+    vals = np.empty(months + 1)
+    vals[0] = start_val
+    for t in range(months):
+        vals[t + 1] = (vals[t] + monthly) * g
+    return vals
+
+
+def required_monthly(target_nom, start_val, g_month, months):
+    """Monthly saving needed so the median path hits the target (deposits at month start)."""
+    grow = g_month ** months
+    if abs(g_month - 1.0) < 1e-12:
+        annuity = float(months)
+    else:
+        annuity = g_month * (grow - 1.0) / (g_month - 1.0)
+    return max((target_nom - start_val * grow) / annuity, 0.0) if annuity > 0 else 0.0
+
+
 w_min, w_sr, eff_min, eff_cap, bounds, opt_ok, neg_sharpe = solve_optimal_weights(mu, cov, rf_eff, max_w)
 r_c, v_c, sr_c = stats(w_custom, mu, cov, rf_eff)
 r_min, v_min, sr_min = stats(w_min, mu, cov, rf_eff)
@@ -632,12 +775,12 @@ st.sidebar.download_button(
 
 # ---------------- MOVING STOCK TICKER ----------------
 def render_ticker():
-    is_live = data_source == "Live PSX Market (Yahoo Finance)" and len(prices) >= 2
+    show_change = has_history and len(prices) >= 2
     items = ""
     for i, a in enumerate(assets):
         sym = a.replace(".KA", "")
         price_txt = f"{latest_px[i]:,.2f}"
-        if is_live:
+        if show_change:
             ch = float(prices[a].iloc[-1] / prices[a].iloc[-2] - 1.0) * 100.0
             cls = "tk-up" if ch >= 0 else "tk-down"
             arrow = "▲" if ch >= 0 else "▼"
@@ -729,7 +872,8 @@ view = st.radio(
         "4. Market Crash & Boom Test (Stress Lab)",
         "5. Future Money Growth (Wealth Projection)",
         "6. Safety & Spread Check (Diversification)",
-        "7. How the Math Works (Formulas)"
+        "7. How the Math Works (Formulas)",
+        "8. Goal Planner & Monthly Plan (New)"
     ],
     horizontal=True
 )
@@ -966,29 +1110,33 @@ elif view == "3. Stock Performance & Co-Movement (Covariance)":
     })
     st.dataframe(asset_tbl, width="stretch", hide_index=True)
 
+    chart_h = 380 if n_assets <= 10 else 540
+    if n_assets > 12:
+        st.caption("Many stocks selected: hover over a heatmap cell to see its correlation value.")
     c_hm, c_tr = st.columns(2)
     with c_hm:
         denom = np.outer(sigma, sigma)
         corr_mat = np.where(denom > 1e-12, cov / np.where(denom > 1e-12, denom, 1.0), 0.0)
         np.fill_diagonal(corr_mat, 1.0)
+        short_names = [a.replace(".KA", "") for a in assets]
         fig_hm = px.imshow(
-            np.round(corr_mat, 2), x=assets, y=assets, text_auto=True,
+            np.round(corr_mat, 2), x=short_names, y=short_names, text_auto=(n_assets <= 12),
             color_continuous_scale="RdBu_r", zmin=-1, zmax=1,
             title="Do These Stocks Move Together? (Correlation)"
         )
-        fig_hm.update_layout(height=380, template="plotly_dark", paper_bgcolor=chart_bg, font=dict(color=chart_font))
+        fig_hm.update_layout(height=chart_h, template="plotly_dark", paper_bgcolor=chart_bg, font=dict(color=chart_font))
         st.plotly_chart(fig_hm, width="stretch")
 
     with c_tr:
-        if data_source == "Live PSX Market (Yahoo Finance)" and len(prices) >= 2:
+        if has_history and len(prices) >= 2:
             norm_prices = (prices / prices.iloc[0]) * 100.0
             fig_pr = px.line(
                 norm_prices,
-                color_discrete_sequence=palette,
+                color_discrete_sequence=palette + px.colors.qualitative.Light24,
                 title="Stock Growth Comparison Over Time (Start = 100)"
             )
             fig_pr.update_layout(
-                height=380, yaxis_title="Index (Base = 100)", template="plotly_dark",
+                height=chart_h, yaxis_title="Index (Base = 100)", template="plotly_dark",
                 paper_bgcolor=chart_bg, plot_bgcolor=chart_bg, font=dict(color=chart_font),
                 xaxis=dict(gridcolor=grid_col), yaxis=dict(gridcolor=grid_col)
             )
@@ -1157,7 +1305,7 @@ elif view == "6. Safety & Spread Check (Diversification)":
     st.plotly_chart(fig_rc, width="stretch")
 
     st.subheader("Actual Past Price Swings vs Model Estimate (Realized Volatility)")
-    if data_source == "Live PSX Market (Yahoo Finance)" and len(prices) >= 3:
+    if has_history and len(prices) >= 3:
         hist_ret = prices.pct_change(fill_method=None).dropna()
         port_daily = pd.Series(hist_ret.to_numpy() @ w_sr, index=hist_ret.index)
         realized = float(port_daily.std() * np.sqrt(252) * 100)
@@ -1177,7 +1325,7 @@ elif view == "6. Safety & Spread Check (Diversification)":
         else:
             st.info("Need at least 31 trading days to plot the 30-day rolling volatility chart.")
     else:
-        st.info("Realized volatility needs real price history. Select 'Live PSX Market (Yahoo Finance)' in the sidebar.")
+        st.info("Realized volatility needs real price history. Run once in 'Live PSX Market (Yahoo Finance)' mode to save it.")
 
 elif view == "7. How the Math Works (Formulas)":
     st.subheader("How the Math Works Behind the Scenes")
@@ -1209,6 +1357,14 @@ elif view == "7. How the Math Works (Formulas)":
     st.latex(r"\min_w\; w^{T}\Sigma w \;\; \text{s.t.}\;\; w^{T}\mu = \mu_{target}")
     st.latex(r"E[R]=r_f+S_{max}\cdot\sigma")
 
+    st.markdown("**9. Goal Planner: real return, goal in future rupees, and monthly saving needed**")
+    st.latex(r"r_{real}=\frac{1+r_{nominal}}{1+\pi}-1 \qquad \text{(Fisher equation, } \pi = \text{inflation)}")
+    st.latex(r"G_{T}=G_{0}\,(1+\pi)^{T} \qquad \text{(goal in today's rupees grown by inflation)}")
+    st.latex(r"FV = S\,g^{n} + m\,g\,\frac{g^{n}-1}{g-1},\qquad g=e^{(\ln(1+\mu_p)-\frac{1}{2}\sigma_p^{2})/12}")
+    st.latex(r"m_{required}=\frac{(G_T - S\,g^{n})(g-1)}{g\,(g^{n}-1)}")
+    st.caption("S = money invested now, m = monthly saving, n = number of months, g = median monthly growth factor. "
+               "The chance of reaching the goal comes from 2,000 Monte Carlo paths of lognormal monthly returns.")
+
     st.markdown("**Live check with your current Max Sharpe portfolio**")
     quad = float(w_sr @ cov @ w_sr)
     st.write(f"w^T Σ w = {quad:.6f}  →  σ_p = √{quad:.6f} = {np.sqrt(quad) * 100:.2f}%")
@@ -1216,6 +1372,190 @@ elif view == "7. How the Math Works (Formulas)":
     st.write(f"Sum of weights = {w_sr.sum() * 100:.1f}%   |   Effective no. of stocks = {1.0 / float(np.sum(w_sr ** 2)):.2f}")
     st.dataframe(pd.DataFrame(np.round(cov, 4), index=assets, columns=assets), width="stretch")
     st.caption("Table above: annualised covariance matrix Σ used in the quadratic form.")
+
+elif view == "8. Goal Planner & Monthly Plan (New)":
+    st.subheader("Goal Planner & Monthly Investment Plan")
+    st.markdown(
+        '<div class="sub-caption">Tell the app your goal and how much you save each month. '
+        'It tells you exactly which shares to buy this month, whether you are beating inflation, '
+        'how likely you are to reach the goal, and how PSX compares with a bank, National Savings or gold.</div>',
+        unsafe_allow_html=True
+    )
+
+    # ---- Inputs ----
+    g1, g2, g3 = st.columns(3)
+    with g1:
+        goal_name = st.text_input("Your goal", "House down payment")
+        goal_amount = st.number_input("Goal amount in today's rupees (PKR)", min_value=10000, value=2000000, step=50000)
+        goal_years = st.slider("Years to reach the goal", 1, 25, 5, 1)
+    with g2:
+        monthly_save = st.number_input("Monthly saving (PKR)", min_value=1000, value=15000, step=1000)
+        start_cash = st.number_input("Lump sum to invest now (PKR)", min_value=0, value=0, step=10000)
+        inflation = st.slider(
+            "Expected inflation (% per year)", 0.0, 30.0, 8.0, 0.5,
+            help="Set this to the latest CPI inflation figure before presenting."
+        ) / 100.0
+    with g3:
+        plan_choice = st.selectbox(
+            "Portfolio to follow",
+            ["Max Sharpe (best return per risk)", "Min Risk (safest)", "Your Own Mix"]
+        )
+        buy_fee = st.slider(
+            "Brokerage + charges per purchase (%)", 0.0, 1.0, 0.15, 0.05,
+            help="Cost added on top of each share's price when buying."
+        ) / 100.0
+
+    with st.expander("Compare with other options (set these to today's rates before presenting)", expanded=False):
+        a1, a2, a3 = st.columns(3)
+        bank_rate = a1.number_input("Bank savings account (% / yr)", 0.0, 30.0, 9.0, 0.5) / 100.0
+        nss_rate = a2.number_input("National Savings (% / yr)", 0.0, 30.0, 11.5, 0.5) / 100.0
+        gold_rate = a3.number_input("Gold, expected (% / yr)", -20.0, 40.0, 12.0, 0.5) / 100.0
+        st.caption("These are example rates only. Update them so the comparison is fair.")
+
+    with st.expander("Shares you already hold (optional)", expanded=False):
+        held = []
+        h_cols = st.columns(min(4, n_assets))
+        for idx, a in enumerate(assets):
+            held.append(h_cols[idx % len(h_cols)].number_input(
+                f"{a.replace('.KA', '')} shares", min_value=0, value=0, step=1, key=f"hold_{a}"
+            ))
+        held = np.array(held, dtype=float)
+
+    if plan_choice.startswith("Max Sharpe"):
+        w_plan, r_plan, v_plan = w_sr, r_sr, v_sr
+    elif plan_choice.startswith("Min Risk"):
+        w_plan, r_plan, v_plan = w_min, r_min, v_min
+    else:
+        w_plan, r_plan, v_plan = w_custom, r_c, v_c
+
+    # ---- 1. This month's buying plan ----
+    px_safe = np.where(latest_px > 0, latest_px, 1.0)
+    budget_now = float(monthly_save + start_cash)
+    shares_buy, cash_left = monthly_buy_plan(w_plan, px_safe, held, budget_now, buy_fee)
+    cost_buy = shares_buy * px_safe * (1.0 + buy_fee)
+    held_value = float(np.sum(held * px_safe))
+    after_val = (held + shares_buy) * px_safe
+    after_w = after_val / after_val.sum() if after_val.sum() > 0 else np.zeros(n_assets)
+
+    st.markdown(f"#### 1. What to buy this month (Rs. {budget_now:,.0f})")
+    buy_df = pd.DataFrame({
+        "Asset": assets,
+        "Price (PKR)": np.round(px_safe, 2),
+        "Target Weight (%)": np.round(w_plan * 100, 1),
+        "Shares to Buy": shares_buy.astype(int),
+        "Cost incl. Charges (PKR)": np.round(cost_buy, 0).astype(int),
+        "Weight After Buying (%)": np.round(after_w * 100, 1),
+    })
+    st.dataframe(buy_df, width="stretch", hide_index=True)
+    b1, b2, b3 = st.columns(3)
+    b1.metric("Invested this month", f"Rs. {float(cost_buy.sum()):,.0f}")
+    b2.metric("Cash left over", f"Rs. {cash_left:,.0f}")
+    b3.metric("Portfolio value after buying", f"Rs. {held_value + float(np.sum(shares_buy * px_safe)):,.0f}")
+    st.caption(
+        "Money goes to the stocks furthest below their target weight first, so you move toward the optimal mix "
+        "every month without selling (and without paying tax on a sale). Leftover cash carries to next month."
+    )
+    st.download_button(
+        label="Download This Month's Buy List (CSV)",
+        data=buy_df.to_csv(index=False).encode("utf-8"),
+        file_name="alphafrontier_monthly_buy_list.csv",
+        mime="text/csv",
+    )
+
+    # ---- 2. Goal check ----
+    months = int(goal_years * 12)
+    start_val = held_value + float(start_cash)
+    target_nom = goal_amount * (1.0 + inflation) ** goal_years
+    paths = goal_paths(start_val, monthly_save, r_plan, v_plan, months)
+    deflator = (1.0 + inflation) ** (np.arange(months + 1) / 12.0)
+    real_paths = paths / deflator
+    final_nom = paths[:, -1]
+    prob_goal = float(np.mean(final_nom >= target_nom))
+    med_final_real = float(np.median(real_paths[:, -1]))
+    g_med = float(np.exp((np.log1p(max(float(r_plan), -0.95)) - 0.5 * float(v_plan) ** 2) / 12.0))
+    real_growth = (g_med ** 12) / (1.0 + inflation) - 1.0
+    need_monthly = required_monthly(target_nom, start_val, g_med, months)
+    total_saved = start_val + monthly_save * months
+
+    st.markdown(f"#### 2. Will you reach '{goal_name}' in {goal_years} years?")
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Chance of reaching the goal", f"{prob_goal * 100:.0f}%")
+    m2.metric("Expected value (today's rupees)", f"Rs. {med_final_real:,.0f}")
+    m3.metric("Real growth after inflation", f"{real_growth * 100:.1f}% / yr")
+    m4.metric("Monthly saving needed (median case)", f"Rs. {need_monthly:,.0f}")
+
+    if prob_goal >= 0.75:
+        st.success(f"On track: in about {prob_goal * 100:.0f}% of 2,000 simulated markets you reach your goal.")
+    elif prob_goal >= 0.40:
+        st.warning(
+            f"Possible but not safe: {prob_goal * 100:.0f}% chance. Saving about Rs. {need_monthly:,.0f} a month "
+            "or giving yourself more years would make it likely."
+        )
+    else:
+        st.error(
+            f"Unlikely ({prob_goal * 100:.0f}% chance). You would need about Rs. {need_monthly:,.0f} a month, "
+            "or a longer time frame."
+        )
+    st.caption(
+        f"Goal of Rs. {goal_amount:,.0f} in today's money = Rs. {target_nom:,.0f} in {goal_years} years at "
+        f"{inflation * 100:.1f}% inflation. You will put in Rs. {total_saved:,.0f} in total."
+    )
+
+    # ---- 3. Fan chart in today's rupees vs other options ----
+    yrs_axis = np.arange(months + 1) / 12.0
+    p10, p50, p90 = np.percentile(real_paths, [10, 50, 90], axis=0)
+    alt_opts = [
+        ("Bank savings", bank_rate, "#94A3B8", "dot"),
+        ("National Savings", nss_rate, "#38BDF8", "dash"),
+        ("Gold", gold_rate, "#F59E0B", "dashdot"),
+        ("Cash at home (0%)", 0.0, "#F43F5E", "dot"),
+    ]
+    fig_goal = go.Figure()
+    fig_goal.add_trace(go.Scatter(
+        x=np.concatenate([yrs_axis, yrs_axis[::-1]]), y=np.concatenate([p90, p10[::-1]]),
+        fill="toself", fillcolor="rgba(16, 185, 129, 0.14)", line=dict(color="rgba(255,255,255,0)"),
+        name="PSX plan: 80% of outcomes", hoverinfo="skip"
+    ))
+    fig_goal.add_trace(go.Scatter(
+        x=yrs_axis, y=p50, mode="lines", name="PSX plan (median)", line=dict(color="#10B981", width=3)
+    ))
+    alt_rows = []
+    for lbl, rate, col, dash in alt_opts:
+        alt_real = fixed_rate_path(start_val, monthly_save, rate, months) / deflator
+        fig_goal.add_trace(go.Scatter(
+            x=yrs_axis, y=alt_real, mode="lines", name=lbl, line=dict(color=col, width=2, dash=dash)
+        ))
+        alt_rows.append({
+            "Option": lbl,
+            "Value at Deadline (today's PKR)": int(round(float(alt_real[-1]), 0)),
+            "Real Return after Inflation (% / yr)": round(((1.0 + rate) / (1.0 + inflation) - 1.0) * 100, 2),
+            "Reaches Goal?": "Yes" if alt_real[-1] >= goal_amount else "No",
+        })
+    fig_goal.add_hline(
+        y=goal_amount, line=dict(color="#F8FAFC", width=1.5, dash="dash"),
+        annotation_text=f"Goal: Rs. {goal_amount:,.0f}", annotation_font_color="#F8FAFC"
+    )
+    fig_goal.update_layout(
+        title="Your Money in Today's Rupees: PSX Plan vs Other Options",
+        xaxis_title="Years From Now", yaxis_title="Value in Today's Rupees (PKR)",
+        height=440, template="plotly_dark",
+        paper_bgcolor=chart_bg, plot_bgcolor=chart_bg, font=dict(color=chart_font),
+        xaxis=dict(gridcolor=grid_col), yaxis=dict(gridcolor=grid_col)
+    )
+    st.markdown("#### 3. PSX plan vs bank, National Savings, gold and cash")
+    st.plotly_chart(fig_goal, width="stretch")
+
+    cmp_goal_df = pd.DataFrame([{
+        "Option": f"PSX plan ({plan_choice.split(' (')[0]}), median",
+        "Value at Deadline (today's PKR)": int(round(med_final_real, 0)),
+        "Real Return after Inflation (% / yr)": round(real_growth * 100, 2),
+        "Reaches Goal?": f"{prob_goal * 100:.0f}% chance",
+    }] + alt_rows)
+    st.dataframe(cmp_goal_df, width="stretch", hide_index=True)
+    st.caption(
+        "All values are shown in today's rupees, so a line that falls means inflation is eating the savings. "
+        "The green band shows the range in which 8 of 10 simulated outcomes fall; stocks can also end below it."
+    )
 
 st.divider()
 st.caption(
