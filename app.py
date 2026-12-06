@@ -222,6 +222,20 @@ custom_ret_shock = st.sidebar.slider("Custom Return Shock (%)", -40.0, 40.0, 0.0
 custom_vol_mult = st.sidebar.slider("Custom Volatility Multiplier", 0.5, 2.5, 1.0, 0.05)
 
 
+def fix_split_jumps(df, limit=0.30):
+    """PSX has a ~10% daily price limit, so a one-day jump above 30% is a
+    stock split or data error, not a real trade. Rescale earlier prices."""
+    df = df.copy()
+    for col in df.columns:
+        s = df[col].to_numpy(dtype=float).copy()
+        for t in range(len(s) - 1, 0, -1):
+            ratio = s[t] / s[t - 1]
+            if ratio < 1 - limit or ratio > 1 / (1 - limit):
+                s[:t] = s[:t] * ratio
+        df[col] = s
+    return df
+
+
 @st.cache_data(ttl=900, show_spinner=False)
 def load_psx_history(tickers, period):
     try:
@@ -256,6 +270,8 @@ def load_psx_history(tickers, period):
 
     # Align to genuine common trading dates without forward-filling missing quotes
     df = df.dropna(how="any")
+    # Repair unadjusted stock splits / bad ticks (e.g., LUCK, SYS) before computing returns
+    df = fix_split_jumps(df)
     return df, missing, sparse
 
 
@@ -1142,7 +1158,7 @@ elif view == "6. Safety & Spread Check (Diversification)":
 
     st.subheader("Actual Past Price Swings vs Model Estimate (Realized Volatility)")
     if data_source == "Live PSX Market (Yahoo Finance)" and len(prices) >= 3:
-        hist_ret = prices.pct_change().dropna()
+        hist_ret = prices.pct_change(fill_method=None).dropna()
         port_daily = pd.Series(hist_ret.to_numpy() @ w_sr, index=hist_ret.index)
         realized = float(port_daily.std() * np.sqrt(252) * 100)
         roll_vol = port_daily.rolling(30).std() * np.sqrt(252) * 100
